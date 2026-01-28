@@ -108,7 +108,6 @@ tracts_sf <- tracts10 %>%
   )
 
 # ------------------------- DMR (WW) mean ± SD (monthly) ----------------------
-# ------------------------- DMR (WW) mean ± SD (monthly) ----------------------
 # DMR monthly flows matched to NHDPlus COMIDs
 matched_dmr <- read_csv(
   "/Users/kylieboenischoakes/Library/CloudStorage/OneDrive-UCB-O365/General/Boenisch-Oakes, Kylie/Research/Chapter 4/matchedDMRwwtpupdated6.csv",
