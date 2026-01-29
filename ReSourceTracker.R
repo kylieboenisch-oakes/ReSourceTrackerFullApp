@@ -8,7 +8,6 @@ library(readxl)
 library(leaflet)
 library(sf)
 library(shiny)
-library(reshape2)
 library(tigris)
 library(viridisLite)
 
@@ -602,11 +601,13 @@ flowlines <- flowlines %>%
   )
 
 # --- % Wastewater using monthly bands (gage-based + NHDPlus-based) ----------
-# Helper: compute %WW, but return NA if denom or ww is 0/NA; cap at 100%.
+# Helper: compute %WW, but return NA if denom or ww is NA; cap at 100%.
 compute_pct <- function(ww, denom) {
-  ifelse(is.na(denom) | is.na(ww) | denom <= 0 | ww <= 0,
-         NA_real_,
-         pmin(100, 100 * ww / denom))
+  ifelse(
+    is.na(denom) | is.na(ww) | denom <= 0,
+    NA_real_,
+    pmin(100, pmax(0, 100 * ww / denom))
+  )
 }
 
 # NHDPlus monthly denominators 
@@ -1274,7 +1275,12 @@ server <- function(input, output, session) {
     mlab <- month_labels[m]              # "January", ...
     
     vals <- dat[[spec$pct]]
-    dat$._color <- pal(ifelse(is.na(vals), 0, vals))
+    
+    dat$._color <- ifelse(
+      is.na(vals),
+      "#d9d9d9",         # light gray for NA
+      pal(vals)
+    )
     
     if (input$src == "Gage-based") {
       ww_mean_col <- paste0("WW_cum_mean_", m)
@@ -1623,3 +1629,4 @@ server <- function(input, output, session) {
 
 # --- Launch App -------------------------------------------------------------
 shinyApp(ui = ui, server = server)
+
