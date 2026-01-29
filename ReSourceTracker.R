@@ -722,7 +722,6 @@ ui <- navbarPage(
         column(
           width = 3,
           
-          # --- MAP CONTROLS ---------------------------------------------------
           h4("Map Controls"),
           helpText(
             "Explore how much of streamflow is contributed by upstream ",
@@ -736,19 +735,18 @@ ui <- navbarPage(
           selectInput(
             "month", "Month (flow conditions)",
             choices  = setNames(mon_codes, month_labels),
-            selected = "06"   # June default
+            selected = "06"
           ),
           
           actionButton(
             "reset_map",
             label = "Reset Map View",
-            icon = icon("refresh"),
+            icon  = icon("refresh"),
             width = "100%"
           ),
           
           tags$hr(),
           
-          # --- QUICK GUIDE ----------------------------------------------------
           h4("Quick guide"),
           tags$small(
             "Hover over a stream and click to see:",
@@ -816,14 +814,12 @@ ui <- navbarPage(
           h4("4. Explore equity impacts (Equity tab)"),
           p(
             "The Equity tab links the stream network to Climate and Economic Justice Screening Tool (CEJST) census tracts. ",
-            "For each tract, it summarizes the distribution of % wastewater across ",
-            "all intersecting stream segments and compares those exposures across ",
-            "bins of tract-level CEJST indicators (for example, ranges of percent Black)."
+            "For each tract, it summarizes tract-level wastewater prevalence (whether any intersecting segment is impacted) ",
+            "and severity (how large % wastewater is among impacted segments), ",
+            "and compares those exposures across bins of tract-level CEJST indicators."
           ),
           h4("5. Reading the popups (Map tab)"),
-          p(
-            "Click on a stream segment to see a popup with:"
-          ),
+          p("Click on a stream segment to see a popup with:"),
           tags$ul(
             tags$li("The NHDPlus Hydroseq ID (unique segment identifier)."),
             tags$li("Monthly wastewater flow (mean, low, high) in cfs."),
@@ -831,18 +827,13 @@ ui <- navbarPage(
             tags$li("Which gage(s) are used for the denominator."),
             tags$li("Whether flow comes from a direct gage, propagated gage, or NHDPlus only."),
             tags$li("Top contributing wastewater treatment plants on that segment.")
-          ),
-          h4("6. Exporting data"),
-          p(
-            "A future update will add downloads in the 'Downloads & Methods' tab ",
-            "to share curated tables (gage summaries, CEJST summaries, etc.)."
           )
         )
       )
     )
   ),
   
-  # ==================== TAB 3: EQUITY ================================
+  # ==================== TAB 3: EQUITY =======================================
   tabPanel(
     "Equity",
     fluidPage(
@@ -851,54 +842,71 @@ ui <- navbarPage(
           width = 3,
           h4("CEJST & Exposure Settings"),
           helpText(
-            "Summarize % wastewater exposure by tract-level CEJST indicators. ",
-            "Each tract aggregates all intersecting stream segments."
+            "Two modes:",
+            tags$br(),
+            tags$ul(
+              tags$li(strong("Prevalence:"), " tract-level (does the tract have ANY impacted segment?)."),
+              tags$li(strong("Severity:"), " among impacted segments (%WW > 0), how large the contribution is.")
+            )
           ),
+          
           radioButtons(
-            "cejst_src", "Denominator source",
-            choices  = c("Gage-based", "NHDPlus-based"),
-            selected = "Gage-based", inline = FALSE
+            "cejst_mode", "Analysis mode",
+            choices  = c("Prevalence", "Severity"),
+            selected = "Prevalence",
+            inline   = FALSE
           ),
+          
+          radioButtons(
+            "cejst_src", "Denominator source (severity only)",
+            choices  = c("Gage-based", "NHDPlus-based"),
+            selected = "Gage-based",
+            inline   = FALSE
+          ),
+          
           selectInput(
             "cejst_month", "Month (flow conditions)",
             choices  = setNames(mon_codes, month_labels),
             selected = "06"
           ),
+          
           selectInput(
             "rurality",
             "Rurality category",
             choices  = c("All", "Urban", "Suburban", "Rural"),
             selected = "All"
           ),
+          
           tags$hr(),
-          h4("Boxplot variable"),
+          
+          h4("Grouping variable (x-axis bins)"),
           helpText(
-            "Choose a CEJST numeric indicator (e.g., percent Black, percent low income, ",
-            "health, climate, or pollution indicator), or Rurality. Tracts are binned into ",
-            "value ranges of this variable; the boxplot shows the distribution ",
-            "of tract-level % wastewater in each bin (or by Rurality category).",
+            "Choose a CEJST numeric indicator (binned) or Rurality (categorical).",
             tags$br(), tags$br(),
-            strong("To compare Urban / Suburban / Rural exposures:"),
+            strong("To compare Urban/Suburban/Rural:"),
             tags$br(),
             HTML("&bull; Set <b>Rurality category</b> to <b>All</b>"),
             tags$br(),
-            HTML("&bull; Set <b>Boxplot variable</b> to <b>Rurality</b>")
+            HTML("&bull; Set <b>Grouping variable</b> to <b>Rurality</b>")
           ),
+          
           selectInput(
             "cejst_var_box",
-            "CEJST variable for boxplot",
-            choices = NULL  # populated in server
+            "CEJST variable",
+            choices = NULL
           ),
+          
           sliderInput(
             "cejst_nbins",
             "Number of bins (numeric variables only)",
             min = 2, max = 6, value = 4, step = 1
           )
         ),
+        
         column(
           width = 9,
-          h3("Boxplot: % Wastewater by CEJST Indicator or Rurality"),
-          plotOutput("cejst_boxplot", height = "500px"),
+          h3("Exposure plot: by CEJST indicator or Rurality"),
+          plotOutput("cejst_plot", height = "520px"),
           tags$hr(),
           h4("Statistical comparison between groups"),
           verbatimTextOutput("cejst_stats")
@@ -1090,16 +1098,15 @@ ui <- navbarPage(
 
 # --- SERVER ------------------------------------------------------------------
 server <- function(input, output, session) {
-  # ---- CEJST TRACTS are already prepared globally (tracts_sf, 2010 + CEJST) -
   
   # ---- GAGES (markers; monthly stats) ---------------------------------------
   usgs_gages <- readr::read_csv(
-    '/Users/kylieboenischoakes/Library/CloudStorage/OneDrive-UCB-O365/General/Boenisch-Oakes, Kylie/Research/Chapter 4/CO_Seasonal_Flow_Summary_Nov2025.csv',
+    "/Users/kylieboenischoakes/Library/CloudStorage/OneDrive-UCB-O365/General/Boenisch-Oakes, Kylie/Research/Chapter 4/CO_Seasonal_Flow_Summary_Nov2025.csv",
     show_col_types = FALSE
   )
   
   safe_round <- function(x) ifelse(is.finite(x), round(x, 1), "NA")
-  pal        <- colorNumeric(palette = "plasma", domain = c(0, 100), na.color = "transparent")
+  pal        <- leaflet::colorNumeric(palette = "plasma", domain = c(0, 100), na.color = "transparent")
   
   # Build popup string per gage with monthly mean±sd and low/high
   usgs_gages$popup_str <- sapply(seq_len(nrow(usgs_gages)), function(i) {
@@ -1125,7 +1132,6 @@ server <- function(input, output, session) {
   # Ensure contributors_str exists
   if (!"contributors_str" %in% names(flowlines)) flowlines$contributors_str <- ""
   
-  # Helper: wrap WWTP contributor labels in a collapsible <details> block
   contrib_block <- function(x) {
     ifelse(!is.na(x) & nzchar(x),
            paste0(
@@ -1147,36 +1153,23 @@ server <- function(input, output, session) {
     }
   })
   
-  # Filtered flowlines (Map tab: keep full set)
-  filtered_flowlines <- reactive({
-    flowlines
-  })
+  filtered_flowlines <- reactive({ flowlines })
   
   # ---- Precompute flowlines–CEJST join for equity tab ----------------------
   flowlines_4326 <- sf::st_transform(flowlines, 4326)
-  fl_cejst_sf <- sf::st_join(
-    flowlines_4326,
-    tracts_sf,   # includes GEOID, rurality, and all CEJST variables
-    left = TRUE
-  )
+  fl_cejst_sf <- sf::st_join(flowlines_4326, tracts_sf, left = TRUE)
   fl_cejst <- fl_cejst_sf %>% sf::st_drop_geometry()
   
   # Populate CEJST variable choices (numeric, non-percentile) + rurality
   observe({
     cejst_num_all <- names(cejst)[sapply(cejst, is.numeric)]
     
-    # keep only "raw" numeric variables (no percentile-like names)
     cejst_num_raw <- cejst_num_all[!grepl("percentile", cejst_num_all, ignore.case = TRUE) &
                                      !grepl("pct_", cejst_num_all, ignore.case = TRUE) &
                                      !grepl("_pct$", cejst_num_all, ignore.case = TRUE)]
-    # explicitly drop wastewater_pct if present (it's a percentile)
     cejst_num_raw <- setdiff(cejst_num_raw, "wastewater_pct")
+    if (length(cejst_num_raw) == 0) cejst_num_raw <- cejst_num_all
     
-    if (length(cejst_num_raw) == 0) {
-      cejst_num_raw <- cejst_num_all  # fallback, just in case
-    }
-    
-    # Build values + labels (Rurality gets a capital R)
     if ("rurality" %in% names(cejst)) {
       var_values <- c("rurality", cejst_num_raw)
       var_labels <- c("Rurality", cejst_num_raw)
@@ -1194,93 +1187,51 @@ server <- function(input, output, session) {
   
   # ---- BASE MAP (Map tab) ----------------------------------------------------
   output$map <- renderLeaflet({
-    leaflet(options = leafletOptions(preferCanvas = TRUE)) %>%
-      addProviderTiles(providers$CartoDB.Positron, group = "Base") %>%
+    leaflet::leaflet(options = leaflet::leafletOptions(preferCanvas = TRUE)) %>%
+      leaflet::addProviderTiles(leaflet::providers$CartoDB.Positron, group = "Base") %>%
       
-      # Static markers
-      addCircleMarkers(
+      leaflet::addCircleMarkers(
         data  = geocoded_dwtp,
         lng   = ~Longitude, lat = ~Latitude,
         popup = ~paste0("<b>", `PWS Name`, "</b><br>Pop: ", `Population Served`,
                         "<br>Source: ", `Primary Source`),
         radius = 6, color = "blue", fillOpacity = 0.8, group = "DWTP"
       ) %>%
-      addCircleMarkers(
+      leaflet::addCircleMarkers(
         data  = wwtp_pts,
         popup = ~paste0("<b>", Facility, "</b><br>Design Flow: ", DesignFlow, " MGD"),
         radius = 6, color = "brown", fillOpacity = 0.8, group = "WWTP"
       ) %>%
-      addCircleMarkers(
+      leaflet::addCircleMarkers(
         data   = usgs_gages_sf,
         radius = 5, color = "black", fillOpacity = 1, stroke = TRUE, weight = 1,
         label  = ~station_nm,
         popup  = ~popup_str,
         group  = "USGS Gages"
       ) %>%
-      
-      addLayersControl(
+      leaflet::addLayersControl(
         overlayGroups = c("Streams","DWTP","WWTP","USGS Gages"),
-        options = layersControlOptions(collapsed = TRUE, autoZIndex = TRUE)
-      ) %>%
-      addControl(
-        position = "bottomright",
-        html = HTML('
-          <div style="background: white; padding: 4px; border-radius: 4px;
-                      box-shadow: 0 0 2px rgba(0,0,0,0.2); font-size: 13px;
-                      width: 200px; margin-top:6px;">
-            <div style="font-weight: bold; margin-bottom: 3px;">Infrastructure</div>
-            <div><span style="display:inline-block;width:10px;height:10px;background:blue;
-                              margin-right:6px;border-radius:50%;"></span>Drinking Water Plant</div>
-            <div><span style="display:inline-block;width:10px;height:10px;background:brown;
-                              margin-right:6px;border-radius:50%;"></span>Wastewater Outfall</div>
-            <div><span style="display:inline-block;width:10px;height:10px;background:black;
-                              margin-right:6px;border-radius:50%;"></span>USGS Gage</div>
-          </div>')
-      ) %>%
-      addControl(
-        position = "bottomright",
-        html = HTML('
-          <div style="background: white; padding: 4px; border-radius: 4px;
-                      box-shadow: 0 0 2px rgba(0,0,0,0.2); font-size: 13px;
-                      width: 160px; margin-top:6px;">
-            <div style="font-weight: bold; margin-bottom: 3px;">% Wastewater</div>
-            <div style="display: flex; align-items: center;">
-              <div style="flex-grow: 1; height: 8px;
-                          background: linear-gradient(to right, black, purple, red, orange, yellow);"></div>
-            </div>
-            <div style="display: flex; justify-content: space-between; margin-top: 2px;">
-              <span>0</span><span>20</span><span>40</span><span>60</span><span>80</span><span>100</span>
-            </div>
-          </div>')
+        options = leaflet::layersControlOptions(collapsed = TRUE, autoZIndex = TRUE)
       )
   })
   
-  # ---- RESET MAP VIEW -------------------------------------------------------
   observeEvent(input$reset_map, {
     bb <- sf::st_bbox(flowlines)
-    leafletProxy("map") %>%
-      fitBounds(
-        lng1 = bb["xmin"],
-        lat1 = bb["ymin"],
-        lng2 = bb["xmax"],
-        lat2 = bb["ymax"]
+    leaflet::leafletProxy("map") %>%
+      leaflet::fitBounds(
+        lng1 = bb["xmin"], lat1 = bb["ymin"],
+        lng2 = bb["xmax"], lat2 = bb["ymax"]
       )
   })
   
-  # ---- STREAMS LAYER UPDATE (Map tab) --------------------------------------
   observeEvent(list(input$src, input$month), {
     spec <- cols_for()
     dat  <- filtered_flowlines()
-    m    <- input$month                  # "01"–"12"
-    mlab <- month_labels[m]              # "January", ...
+    m    <- input$month
+    mlab <- month_labels[m]
     
     vals <- dat[[spec$pct]]
-    
-    dat$._color <- ifelse(
-      is.na(vals),
-      "#d9d9d9",         # light gray for NA
-      pal(vals)
-    )
+    dat$._color <- ifelse(is.na(vals), "#d9d9d9", pal(vals))
     
     if (input$src == "Gage-based") {
       ww_mean_col <- paste0("WW_cum_mean_", m)
@@ -1327,306 +1278,401 @@ server <- function(input, output, session) {
       )
     }
     
-    leafletProxy("map") %>%
-      clearGroup("Streams") %>%
-      addPolylines(
+    leaflet::leafletProxy("map") %>%
+      leaflet::clearGroup("Streams") %>%
+      leaflet::addPolylines(
         data   = dat,
         weight = ~scales::rescale(log1p(QE_MA), to = c(0.2, 4)),
         color  = ~._color,
         opacity = 0.85,
         popup   = dat$popup_tmp,
-        popupOptions = popupOptions(maxWidth = 600),
+        popupOptions = leaflet::popupOptions(maxWidth = 600),
         group   = "Streams"
       )
   })
   
-  # ================= CEJST & EQUITY TAB LOGIC ===============================
-  # Summarize tract-level exposure for selected month & source (with rurality filter)
-  cejst_summary <- reactive({
+  # ================= CEJST & EQUITY TAB LOGIC =================
+  
+  cejst_pct_col <- reactive({
     req(input$cejst_month, input$cejst_src)
+    m <- input$cejst_month
+    if (identical(input$cejst_src, "Gage-based")) paste0("pct_mean_", m) else paste0("pct_mean_", m, "_nhd")
+  })
+  
+  cejst_summary <- reactive({
+    req(input$cejst_mode, input$rurality, input$cejst_month)
     
     m <- input$cejst_month
-    colname <- if (input$cejst_src == "Gage-based") {
-      paste0("pct_mean_", m)
-    } else {
-      paste0("pct_mean_", m, "_nhd")
-    }
+    ww_col  <- paste0("WW_cum_mean_", m)   # prevalence uses numerator-only
+    pct_col <- cejst_pct_col()            # severity uses denominator-specific %WW
     
     dat <- fl_cejst
-    if (!colname %in% names(dat)) return(NULL)
     
-    # Apply rurality filter if requested
     if (!is.null(input$rurality) && input$rurality != "All") {
-      if ("rurality" %in% names(dat)) {
-        dat <- dat %>% dplyr::filter(rurality == input$rurality)
-      } else {
-        dat <- dat %>% dplyr::filter(FALSE)
-      }
+      if ("rurality" %in% names(dat)) dat <- dplyr::filter(dat, rurality == input$rurality) else return(NULL)
     }
     
-    dat <- dat %>%
-      dplyr::mutate(pct = .data[[colname]]) %>%
-      dplyr::filter(is.finite(pct), !is.na(GEOID))
+    dat <- dplyr::filter(dat, !is.na(GEOID))
     
     cejst_num_cols <- names(cejst)[sapply(cejst, is.numeric)]
     
-    summarised <- dat %>%
-      dplyr::group_by(GEOID) %>%
-      dplyr::summarise(
-        n_segments = dplyr::n(),
-        median_pct = stats::median(pct, na.rm = TRUE),
-        p90_pct    = stats::quantile(pct, 0.9, na.rm = TRUE),
-        max_pct    = max(pct, na.rm = TRUE),
-        dplyr::across(
-          dplyr::all_of(cejst_num_cols),
-          ~ dplyr::first(.x),
-          .names = "{.col}"
-        ),
-        rurality   = dplyr::first(rurality),
-        .groups    = "drop"
+    # ---- PREVALENCE: tract has ANY impacted segment (0/1) -------------------
+    if (identical(input$cejst_mode, "Prevalence")) {
+      
+      if (!ww_col %in% names(dat)) return(NULL)
+      
+      dat_prev <- dat %>%
+        dplyr::mutate(
+          ww = .data[[ww_col]],
+          impacted = is.finite(ww) & !is.na(ww) & ww > 0
+        )
+      
+      out <- dat_prev %>%
+        dplyr::group_by(GEOID) %>%
+        dplyr::summarise(
+          any_impacted = as.integer(any(impacted, na.rm = TRUE)),
+          metric_value = any_impacted, # 0/1 per tract
+          dplyr::across(dplyr::all_of(cejst_num_cols), ~ dplyr::first(.x), .names = "{.col}"),
+          rurality = dplyr::first(rurality),
+          .groups = "drop"
+        )
+      
+      return(out)
+    }
+    
+    # ---- SEVERITY: conditional on %WW > 0 -----------------------------------
+    if (!pct_col %in% names(dat)) {
+      warning("Missing severity %WW column: ", pct_col)
+      return(NULL)
+    }
+    
+    dat_sev <- dat %>%
+      dplyr::mutate(
+        pct = .data[[pct_col]],
+        impacted = is.finite(pct) & !is.na(pct) & pct > 0
       )
     
-    summarised
+    tract_base <- dat_sev %>%
+      dplyr::group_by(GEOID) %>%
+      dplyr::summarise(
+        n_segments_total = dplyr::n(),
+        n_impacted       = sum(impacted, na.rm = TRUE),
+        dplyr::across(dplyr::all_of(cejst_num_cols), ~ dplyr::first(.x), .names = "{.col}"),
+        rurality = dplyr::first(rurality),
+        .groups = "drop"
+      )
+    
+    dat_imp <- dat_sev %>%
+      dplyr::filter(impacted)
+    
+    sev_vals <- dat_imp %>%
+      dplyr::group_by(GEOID) %>%
+      dplyr::summarise(
+        metric_value = stats::median(pct, na.rm = TRUE),
+        .groups = "drop"
+      )
+    
+    out <- tract_base %>%
+      dplyr::inner_join(sev_vals, by = "GEOID")
+    
+    out
   })
   
-  # Build binned data for boxplot + stats (shared logic)
+  # Create bins (shared for prevalence/severity)
   cejst_binned <- reactive({
     tab <- cejst_summary()
     req(tab)
     
     var <- input$cejst_var_box
-    req(!is.null(var), var %in% names(tab) | var == "rurality")
+    req(!is.null(var))
     
-    # ---- Case 1: rurality as the "variable" (categorical) -------------------
     if (identical(var, "rurality")) {
       df <- tab %>%
-        dplyr::select(GEOID, median_pct, rurality) %>%
-        dplyr::filter(!is.na(rurality))
+        dplyr::select(GEOID, metric_value, rurality) %>%
+        dplyr::filter(is.finite(metric_value), !is.na(rurality))
       
-      # treat rurality as the grouping variable directly
-      # use a consistent order if possible
-      df$var_bin <- factor(
-        df$rurality,
-        levels = c("Urban", "Suburban", "Rural")
-      )
-      
-      med_df <- df %>%
-        dplyr::group_by(var_bin) %>%
-        dplyr::summarise(
-          med_pct = stats::median(median_pct, na.rm = TRUE),
-          .groups = "drop"
-        )
-      
-      return(list(df = df, med_df = med_df))
+      df$var_bin <- factor(df$rurality, levels = c("Urban", "Suburban", "Rural"))
+      return(df)
     }
     
-    # ---- Case 2: numeric CEJST variable, binned into ranges -----------------
+    req(var %in% names(tab))
+    
     df <- tab %>%
-      dplyr::select(GEOID, median_pct, !!var := .data[[var]]) %>%
-      dplyr::filter(is.finite(.data[[var]]))
+      dplyr::select(GEOID, metric_value, !!var := .data[[var]]) %>%
+      dplyr::filter(is.finite(metric_value), is.finite(.data[[var]]))
     
     req(nrow(df) > 0)
     
-    # Number of bins
-    nb <- input$cejst_nbins
-    nb <- max(2, min(6, nb))
+    nb <- max(2, min(6, input$cejst_nbins))
     
-    # If variable is constant, just one bin "All tracts"
     if (length(unique(df[[var]])) == 1) {
       df$var_bin <- factor("All tracts")
-    } else {
-      probs  <- seq(0, 1, length.out = nb + 1)
-      brks   <- stats::quantile(df[[var]], probs = probs, na.rm = TRUE)
-      brks   <- unique(brks)
-      
-      if (length(brks) <= 2) {
-        df$var_bin <- factor("All tracts")
-      } else {
-        k <- length(brks) - 1
-        
-        # Build labels "[a, b]" with numeric ranges
-        lefts  <- brks[-length(brks)]
-        rights <- brks[-1]
-        bin_labels <- paste0("[", round(lefts, 2), ", ", round(rights, 2), "]")
-        
-        # Tag lowest / highest bins to help interpretation
-        if (k >= 1) bin_labels[1] <- paste0(bin_labels[1], " (lowest)")
-        if (k >= 2) bin_labels[k] <- paste0(bin_labels[k], " (highest)")
-        
-        df$var_bin <- cut(
-          df[[var]],
-          breaks = brks,
-          include.lowest = TRUE,
-          labels = bin_labels
-        )
-      }
+      return(df)
     }
     
-    # Compute median %WW per bin for labeling
-    med_df <- df %>%
-      dplyr::group_by(var_bin) %>%
-      dplyr::summarise(
-        med_pct = stats::median(median_pct, na.rm = TRUE),
-        .groups = "drop"
-      )
+    probs <- seq(0, 1, length.out = nb + 1)
+    brks  <- stats::quantile(df[[var]], probs = probs, na.rm = TRUE)
+    brks  <- unique(brks)
     
-    list(df = df, med_df = med_df)
-  })
-  
-  
-  # Boxplot of tract-level median %WW by bins of chosen CEJST variable
-  output$cejst_boxplot <- renderPlot({
-    binned <- cejst_binned()
-    df     <- binned$df
-    med_df <- binned$med_df
-    
-    var <- input$cejst_var_box
-    
-    # ---- Plot when rurality is chosen --------------------------------------
-    if (identical(var, "rurality")) {
-      ggplot(df, aes(x = var_bin, y = median_pct, fill = var_bin)) +
-        geom_boxplot() +
-        geom_text(
-          data = med_df,
-          aes(
-            x = var_bin,
-            y = med_pct,
-            label = paste0("Median: ", round(med_pct, 1), "%")
-          ),
-          vjust = -0.6,
-          size  = 4.2,
-          fontface = "bold"
-        ) +
-        labs(
-          x = "Rurality category",
-          y = "% wastewater (median of intersecting segments)",
-          title = paste0(
-            "Tract-level % wastewater by Rurality (",
-            month_labels[input$cejst_month], ", ",
-            ifelse(input$cejst_src == "Gage-based", "gage-based", "NHDPlus-based"),
-            " denominator)"
-          )
-        ) +
-        theme_minimal(base_size = 15) +
-        theme(
-          legend.position = "none",
-          axis.text.x = element_text(
-            angle = 0, hjust = 0.5,
-            size  = 13,
-            face  = "bold"
-          ),
-          axis.text.y = element_text(size = 13, face = "bold"),
-          axis.title  = element_text(size = 15, face = "bold"),
-          plot.title  = element_text(size = 16, face = "bold")
-        )
-    } else {
-      # ---- Plot for numeric CEJST variables (binned) -----------------------
-      ggplot(df, aes(x = var_bin, y = median_pct, fill = var_bin)) +
-        geom_boxplot() +
-        geom_text(
-          data = med_df,
-          aes(
-            x = var_bin,
-            y = med_pct,
-            label = paste0("Median: ", round(med_pct, 1), "%")
-          ),
-          vjust = -0.6,
-          size  = 4.2,
-          fontface = "bold"
-        ) +
-        labs(
-          x = paste0(
-            "Bins of ", var,
-            " (tract-level CEJST indicator; labels are value ranges)"
-          ),
-          y = "% wastewater (median of intersecting segments)",
-          title = paste0(
-            "Tract-level % wastewater by binned ",
-            var, " (",
-            month_labels[input$cejst_month], ", ",
-            ifelse(input$cejst_src == "Gage-based", "gage-based", "NHDPlus-based"),
-            " denominator)"
-          )
-        ) +
-        theme_minimal(base_size = 15) +
-        theme(
-          legend.position = "none",
-          axis.text.x = element_text(
-            angle = 25, hjust = 1,
-            size  = 13,
-            face  = "bold"
-          ),
-          axis.text.y = element_text(size = 13, face = "bold"),
-          axis.title  = element_text(size = 15, face = "bold"),
-          plot.title  = element_text(size = 16, face = "bold")
-        )
+    if (length(brks) <= 2) {
+      df$var_bin <- factor("All tracts")
+      return(df)
     }
+    
+    k <- length(brks) - 1
+    lefts  <- brks[-length(brks)]
+    rights <- brks[-1]
+    bin_labels <- paste0("[", round(lefts, 2), ", ", round(rights, 2), "]")
+    if (k >= 1) bin_labels[1] <- paste0(bin_labels[1], " (lowest)")
+    if (k >= 2) bin_labels[k] <- paste0(bin_labels[k], " (highest)")
+    
+    df$var_bin <- cut(
+      df[[var]],
+      breaks = brks,
+      include.lowest = TRUE,
+      labels = bin_labels
+    )
+    
+    df
   })
   
-  # Stats output: are CEJST bins significantly different?
-  output$cejst_stats <- renderPrint({
-    binned <- cejst_binned()
-    df <- binned$df
-    
-    # drop any unused levels
+  # ---- CORRECT PLOTTING METHOD FOR PREVALENCE ------------------------------
+  # Prevalence is binary at tract-level -> plot % impacted per bin with binomial CI.
+  output$cejst_plot <- renderPlot({
+    df <- cejst_binned()
+    req(df)
     df$var_bin <- droplevels(df$var_bin)
     
-    # need at least 2 bins with some data
+    var <- input$cejst_var_box
+    denom_lab <- ifelse(input$cejst_src == "Gage-based", "gage-based", "NHDPlus-based")
+    mlab <- month_labels[input$cejst_month]
+    
+    if (identical(input$cejst_mode, "Prevalence")) {
+      
+      # Summarize share and 95% CI (Wilson)
+      prev_sum <- df %>%
+        dplyr::group_by(var_bin) %>%
+        dplyr::summarise(
+          n = dplyr::n(),
+          k = sum(metric_value == 1, na.rm = TRUE),
+          prop = ifelse(n > 0, k / n, NA_real_),
+          .groups = "drop"
+        )
+      
+      # Wilson CI
+      z <- stats::qnorm(0.975)
+      prev_sum <- prev_sum %>%
+        dplyr::mutate(
+          denom = 1 + z^2 / n,
+          center = (prop + z^2 / (2 * n)) / denom,
+          half = (z * sqrt((prop * (1 - prop) / n) + (z^2 / (4 * n^2)))) / denom,
+          lo = pmax(0, center - half),
+          hi = pmin(1, center + half),
+          label = paste0(k, "/", n)
+        )
+      
+      title_txt <- paste0(
+        "Prevalence by ",
+        ifelse(identical(var, "rurality"), "Rurality", var),
+        " (", mlab, "; prevalence uses WW>0 and is denominator-independent)"
+      )
+      
+      ggplot(prev_sum, aes(x = var_bin, y = prop)) +
+        geom_col() +
+        geom_errorbar(aes(ymin = lo, ymax = hi), width = 0.15) +
+        geom_text(
+          aes(label = paste0(round(100 * prop, 1), "%  (", label, ")")),
+          vjust = -0.35,
+          size = 4.3,
+          fontface = "bold"
+        ) +
+        scale_y_continuous(limits = c(0, 1), labels = scales::percent_format(accuracy = 1)) +
+        labs(
+          x = if (identical(var, "rurality")) "Rurality category" else paste0("Bins of ", var),
+          y = "Share of tracts with any wastewater-impacted segment",
+          title = title_txt
+        ) +
+        theme_minimal(base_size = 15) +
+        theme(
+          axis.text.x = element_text(
+            angle = if (identical(var, "rurality")) 0 else 25,
+            hjust = if (identical(var, "rurality")) 0.5 else 1,
+            size  = 13,
+            face  = "bold"
+          ),
+          axis.text.y = element_text(size = 13, face = "bold"),
+          axis.title  = element_text(size = 15, face = "bold"),
+          plot.title  = element_text(size = 16, face = "bold")
+        )
+      
+    } else {
+      
+      # ---- SEVERITY PLOT (median-only) ----
+      ymax <- max(df$metric_value, na.rm = TRUE)
+      
+      sev_sum <- df %>%
+        dplyr::group_by(var_bin) %>%
+        dplyr::summarise(
+          n   = dplyr::n(),
+          med = stats::median(metric_value, na.rm = TRUE),
+          mx  = max(metric_value, na.rm = TRUE),
+          .groups = "drop"
+        ) %>%
+        dplyr::mutate(
+          y_lab = pmin(mx + 0.06 * ymax, ymax * 1.08),
+          label = paste0("Median: ", round(med, 1), "%\n(n=", n, ")")
+        )
+      
+      ggplot(df, aes(x = var_bin, y = metric_value, fill = var_bin)) +
+        geom_boxplot(outlier.alpha = 0.5) +
+        geom_text(
+          data = sev_sum,
+          aes(x = var_bin, y = y_lab, label = label),
+          inherit.aes = FALSE,
+          size = 4.2,
+          fontface = "bold"
+        ) +
+        coord_cartesian(ylim = c(0, ymax * 1.12)) +
+        labs(
+          x = if (identical(var, "rurality")) "Rurality category" else paste0("Bins of ", var),
+          y = "Severity: %WW among impacted segments",
+          title = paste0(
+            "Severity by ",
+            ifelse(identical(var, "rurality"), "Rurality", var),
+            " (", mlab, ", ", denom_lab, " denominator)"
+          )
+        ) +
+        theme_minimal(base_size = 15) +
+        theme(
+          legend.position = "none",
+          axis.text.x = element_text(
+            angle = if (identical(var, "rurality")) 0 else 25,
+            hjust = if (identical(var, "rurality")) 0.5 else 1,
+            size  = 13,
+            face  = "bold"
+          ),
+          axis.text.y = element_text(size = 13, face = "bold"),
+          axis.title  = element_text(size = 15, face = "bold"),
+          plot.title  = element_text(size = 16, face = "bold")
+        )
+    }
+  })
+  
+  output$cejst_stats <- renderPrint({
+    df <- cejst_binned()
+    req(df)
+    df$var_bin <- droplevels(df$var_bin)
+    
     if (length(levels(df$var_bin)) < 2) {
       cat("Only one bin contains data; cannot compare bins statistically.\n")
       return(invisible(NULL))
     }
     
-    # If some bins have very few tracts, warn but still run
-    counts <- table(df$var_bin)
-    
-    cat("Number of tracts per bin:\n")
-    print(counts)
+    cat("Tracts per bin:\n")
+    print(table(df$var_bin))
     cat("\n")
     
-    # Kruskal–Wallis test (nonparametric ANOVA)
-    kw <- try(kruskal.test(median_pct ~ var_bin, data = df), silent = TRUE)
-    if (inherits(kw, "try-error")) {
-      cat("Could not compute Kruskal–Wallis test.\n")
-      return(invisible(NULL))
-    }
-    
-    cat("Kruskal–Wallis test for differences in % wastewater between bins:\n")
-    cat(sprintf("  chi-squared = %.3f, df = %d, p-value = %.3e\n\n",
-                kw$statistic, kw$parameter, kw$p.value))
-    
-    if (kw$p.value < 0.05) {
-      cat("Result: p < 0.05 → at least one bin differs significantly in % wastewater.\n")
-      cat("Pairwise comparisons (Wilcoxon, BH-adjusted p-values):\n\n")
+    if (identical(input$cejst_mode, "Prevalence")) {
       
-      pw <- try(
-        pairwise.wilcox.test(df$median_pct, df$var_bin, p.adjust.method = "BH"),
-        silent = TRUE
-      )
+      # Global chi-square test on contingency table
+      tab <- table(df$var_bin, df$metric_value)
+      cat("Contingency table (bin x any_impacted 0/1):\n")
+      print(tab)
+      cat("\n")
       
-      if (!inherits(pw, "try-error")) {
-        pmat <- pw$p.value
-        
-        # format p-values in scientific notation
-        fmt_pmat <- pmat
-        if (!is.null(pmat)) {
-          fmt_pmat[] <- ifelse(
-            is.na(pmat),
-            NA,
-            formatC(pmat, format = "e", digits = 2)
-          )
-        }
-        
-        print(fmt_pmat, quote = FALSE)
+      chi <- try(suppressWarnings(chisq.test(tab)), silent = TRUE)
+      if (!inherits(chi, "try-error")) {
+        cat("Chi-squared test (overall differences in prevalence across bins):\n")
+        cat(sprintf("  X-squared = %.3f, df = %d, p-value = %.3e\n\n",
+                    unname(chi$statistic), unname(chi$parameter), chi$p.value))
       } else {
-        cat("  Could not compute pairwise Wilcoxon tests.\n")
+        cat("Could not compute chi-squared test.\n\n")
       }
+      
+      # Pairwise proportion tests (BH adjusted)
+      prev_sum <- df %>%
+        dplyr::group_by(var_bin) %>%
+        dplyr::summarise(
+          n = dplyr::n(),
+          k = sum(metric_value == 1, na.rm = TRUE),
+          prop = k / n,
+          .groups = "drop"
+        )
+      
+      cat("Prevalence by bin (k/n):\n")
+      print(prev_sum)
+      cat("\n")
+      
+      bins <- as.character(prev_sum$var_bin)
+      if (length(bins) >= 2) {
+        pairs <- combn(bins, 2, simplify = FALSE)
+        pw <- lapply(pairs, function(p) {
+          a <- prev_sum[prev_sum$var_bin == p[1], ]
+          b <- prev_sum[prev_sum$var_bin == p[2], ]
+          tt <- prop.test(x = c(a$k, b$k), n = c(a$n, b$n), correct = FALSE)
+          data.frame(
+            bin1 = p[1], bin2 = p[2],
+            p_value = tt$p.value,
+            diff_prop = (a$k / a$n) - (b$k / b$n),
+            stringsAsFactors = FALSE
+          )
+        })
+        pw <- dplyr::bind_rows(pw)
+        pw$p_adj_BH <- p.adjust(pw$p_value, method = "BH")
+        
+        cat("Pairwise proportion tests (BH-adjusted):\n")
+        pw_print <- pw %>%
+          dplyr::mutate(
+            p_value = formatC(p_value, format = "e", digits = 2),
+            p_adj_BH = formatC(p_adj_BH, format = "e", digits = 2),
+            diff_prop = round(diff_prop, 3)
+          )
+        print(pw_print, row.names = FALSE)
+      }
+      
+      cat("\nNotes:\n")
+      cat("  Prevalence is tract-level: 1 if ANY intersecting segment has WW flow > 0, else 0.\n")
+      cat("  Plot shows % of tracts impacted per bin with 95% Wilson CI.\n")
+      cat("  Denominator selection does not affect prevalence (it only affects severity).\n")
+      
     } else {
-      cat("Result: p ≥ 0.05 → no strong evidence that bins differ in % wastewater.\n")
+      
+      # Severity: Kruskal-Wallis + pairwise Wilcoxon
+      kw <- try(stats::kruskal.test(metric_value ~ var_bin, data = df), silent = TRUE)
+      if (inherits(kw, "try-error")) {
+        cat("Could not compute Kruskal–Wallis test.\n")
+        return(invisible(NULL))
+      }
+      
+      cat("Kruskal–Wallis test for differences between bins:\n")
+      cat(sprintf("  chi-squared = %.3f, df = %d, p-value = %.3e\n\n",
+                  kw$statistic, kw$parameter, kw$p.value))
+      
+      if (kw$p.value < 0.05) {
+        cat("Pairwise comparisons (Wilcoxon, BH-adjusted p-values):\n\n")
+        pw <- try(
+          stats::pairwise.wilcox.test(df$metric_value, df$var_bin, p.adjust.method = "BH"),
+          silent = TRUE
+        )
+        if (!inherits(pw, "try-error")) {
+          pmat <- pw$p.value
+          fmt_pmat <- pmat
+          if (!is.null(pmat)) {
+            fmt_pmat[] <- ifelse(is.na(pmat), NA, formatC(pmat, format = "e", digits = 2))
+          }
+          print(fmt_pmat, quote = FALSE)
+        } else {
+          cat("  Could not compute pairwise Wilcoxon tests.\n")
+        }
+      } else {
+        cat("Result: p ≥ 0.05 → no strong evidence bins differ.\n")
+      }
+      
+      cat("\nNotes:\n")
+      cat("  Severity uses %WW for the chosen denominator and is conditional on %WW > 0 (impacted segments only).\n")
     }
   })
 }
 
 # --- Launch App -------------------------------------------------------------
 shinyApp(ui = ui, server = server)
-
