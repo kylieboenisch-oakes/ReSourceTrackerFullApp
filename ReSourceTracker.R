@@ -709,7 +709,7 @@ for (mm in mon_codes) {
 
 # Drop Z/M dimensions from geometry (if present)
 flowlines <- st_zm(flowlines, drop = TRUE, what = "ZM")
-
+  
 # --- UI ----------------------------------------------------------------------
 ui <- navbarPage(
   "ReSource Tracker",
@@ -917,7 +917,54 @@ ui <- navbarPage(
     )
   ),
   
-  # ================== TAB 4: DATA SOURCES ===================================
+  #==================  TAB 4: SEASONALITY ===================================
+  tabPanel(
+    "Seasonality",
+    fluidPage(
+      fluidRow(
+        column(
+          width = 3,
+          h4("Seasonality settings"),
+          helpText("Monthly summaries across all tracts (or filtered)."),
+          
+          radioButtons(
+            "season_src", "Denominator source (%WW)",
+            choices = c("Gage-based", "NHDPlus-based"),
+            selected = "Gage-based",
+            inline = FALSE
+          ),
+          
+          selectInput(
+            "season_rurality",
+            "Rurality category",
+            choices  = c("All", "Urban", "Suburban", "Rural"),
+            selected = "All"
+          ),
+          
+          checkboxInput(
+            "season_use_tracts",
+            "Summarize at tract-level (instead of segment-level)",
+            TRUE
+          ),
+          helpText("Tract-level collapses many segments into one value per tract per month."),
+          
+          tags$hr(),
+          
+
+        ),
+        
+        column(
+          width = 9,
+          h3("Seasonal patterns in wastewater influence"),
+          plotOutput("season_plot_median", height = "420px"),
+          tags$hr(),
+          verbatimTextOutput("season_text")
+        )
+      )
+    )
+  ),
+  
+  # ================== TAB 5: DATA SOURCES ===================================
   tabPanel(
     "Data Sources",
     fluidPage(
@@ -1043,7 +1090,7 @@ ui <- navbarPage(
     )
   ),
   
-  # ================== TAB 5: DOWNLOADS & METHODS =============================
+  # ================== TAB 6: DOWNLOADS & METHODS =============================
   tabPanel(
     "Downloads & Methods",
     fluidPage(
@@ -1294,6 +1341,141 @@ server <- function(input, output, session) {
         group   = "Streams"
       )
   })
+  # ================= SEASONALITY TAB LOGIC ====================
+  season_cols_for <- reactive({
+    src <- input$season_src %||% "Gage-based"
+    list(
+      pct = function(mm) if (identical(src, "Gage-based")) paste0("pct_mean_", mm) else paste0("pct_mean_", mm, "_nhd"),
+      ww  = function(mm) paste0("WW_cum_mean_", mm)
+    )
+  })
+  
+  season_base <- reactive({
+    dat <- fl_cejst
+    if (!is.null(input$season_rurality) && input$season_rurality != "All") {
+      if ("rurality" %in% names(dat)) dat <- dplyr::filter(dat, rurality == input$season_rurality) else return(NULL)
+    }
+    dplyr::filter(dat, !is.na(GEOID))
+  })
+  
+  season_monthly <- reactive({
+    dat <- season_base()
+    req(dat)
+    
+    cols <- season_cols_for()
+    
+    long <- dplyr::bind_rows(lapply(mon_codes, function(mm) {
+      pct_col <- cols$pct(mm)
+      ww_col  <- cols$ww(mm)
+      if (!pct_col %in% names(dat) || !ww_col %in% names(dat)) return(NULL)
+      
+      tibble::tibble(
+        GEOID    = dat$GEOID,
+        rurality = dat$rurality,
+        mon_code = mm,
+        month    = month_labels[mm],
+        pct      = suppressWarnings(as.numeric(dat[[pct_col]])),
+        ww       = suppressWarnings(as.numeric(dat[[ww_col]]))
+      )
+    }))
+    req(nrow(long) > 0)
+    
+    if (isTRUE(input$season_use_tracts)) {
+      long <- long %>%
+        dplyr::group_by(GEOID, mon_code, month) %>%
+        dplyr::summarise(
+          pct = stats::median(pct, na.rm = TRUE),
+          ww  = stats::median(ww,  na.rm = TRUE),
+          .groups = "drop"
+        )
+    }
+    
+    # impacted = %WW > 0 
+    long <- long %>%
+      dplyr::mutate(
+        impacted = is.finite(pct) & !is.na(pct) & pct > 0
+      )
+    
+    out <- long %>%
+      dplyr::group_by(mon_code, month) %>%
+      dplyr::summarise(
+        n_total     = dplyr::n(),
+        n_imp       = sum(impacted, na.rm = TRUE),
+        
+        med_pct_imp = ifelse(
+          n_imp > 0,
+          stats::median(pct[impacted], na.rm = TRUE),
+          NA_real_
+        ),
+        
+        lo_imp = ifelse(
+          n_imp > 0,
+          stats::quantile(pct[impacted], 0.25, na.rm = TRUE, names = FALSE),
+          NA_real_
+        ),
+        
+        hi_imp = ifelse(
+          n_imp > 0,
+          stats::quantile(pct[impacted], 0.75, na.rm = TRUE, names = FALSE),
+          NA_real_
+        ),
+        
+        .groups = "drop"
+      ) %>%
+      dplyr::mutate(
+        mon_code = factor(mon_code, levels = mon_codes),
+        month    = factor(month, levels = month_labels[mon_codes])
+      )
+    
+    out
+  })
+  
+  output$season_plot_median <- renderPlot({
+    df <- season_monthly()
+    req(df)
+    
+    src_lab  <- ifelse((input$season_src %||% "Gage-based") == "Gage-based", "gage-based", "NHDPlus-based")
+    unit_lab <- ifelse(isTRUE(input$season_use_tracts), "tracts", "segments")
+    err_lab <- "IQR (25–75%)"
+    
+    ggplot(df, aes(x = mon_code, y = med_pct_imp, group = 1)) +
+      geom_line(linewidth = 1) +
+      geom_point(size = 2.4) +
+      geom_errorbar(aes(ymin = lo_imp, ymax = hi_imp), width = 0.18) +
+      scale_x_discrete(labels = month.abb) +
+      labs(
+        x = "Month",
+        y = "Median %WW among impacted (%WW > 0)",
+        title = paste0("Seasonality of wastewater influence (", src_lab, " denominator)"),
+        subtitle = paste0("Error bars: ", err_lab, " of %WW among impacted ", unit_lab)
+      ) +
+      theme_minimal(base_size = 14)
+  })
+  
+  output$season_text <- renderPrint({
+    df <- season_monthly()
+    req(df)
+    
+    unit_lab <- ifelse(isTRUE(input$season_use_tracts), "tracts", "segments")
+    err_lab  <- input$season_err %||% "IQR (25–75%)"
+    
+    peak_med <- df %>%
+      dplyr::filter(med_pct_imp == max(med_pct_imp, na.rm = TRUE)) %>%
+      dplyr::slice(1)
+    
+    cat("Monthly severity summary (among impacted only; %WW > 0):\n")
+    print(df %>% dplyr::select(mon_code, month, n_total, n_imp, med_pct_imp, lo_imp, hi_imp))
+    
+    cat("\nInterpretation notes:\n")
+    cat(sprintf("  n_total = number of %s summarized that month.\n", unit_lab))
+    cat("  n_imp   = number of those with %WW > 0.\n")
+    cat(sprintf("  Error bars show %s of %%WW values among impacted %s.\n\n", err_lab, unit_lab))
+    
+    cat("Peak median severity month (among impacted):\n")
+    cat(sprintf("  %s (%s): median %.1f%% (IQR %.1f–%.1f%%)\n",
+                as.character(peak_med$month), as.character(peak_med$mon_code),
+                peak_med$med_pct_imp, peak_med$lo_imp, peak_med$hi_imp))
+  })
   
   # ================= CEJST & EQUITY TAB LOGIC =================
   
@@ -1444,7 +1626,7 @@ server <- function(input, output, session) {
     df
   })
   
-  # ---- CORRECT PLOTTING METHOD FOR PREVALENCE ------------------------------
+  # ---- PLOTTING METHOD FOR PREVALENCE ------------------------------
   # Prevalence is binary at tract-level -> plot % impacted per bin with binomial CI.
   output$cejst_plot <- renderPlot({
     df <- cejst_binned()
@@ -1697,3 +1879,4 @@ server <- function(input, output, session) {
 
 # --- Launch App -------------------------------------------------------------
 shinyApp(ui = ui, server = server)
+  
