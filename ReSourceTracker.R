@@ -958,7 +958,11 @@ ui <- navbarPage(
           h3("Seasonal patterns in wastewater influence"),
           plotOutput("season_plot_median", height = "420px"),
           tags$hr(),
-          verbatimTextOutput("season_text")
+          verbatimTextOutput("season_text"),
+          
+          tags$hr(),
+          h4("Month-to-month statistics"),
+          verbatimTextOutput("season_stats_text")
         )
       )
     )
@@ -1145,7 +1149,7 @@ ui <- navbarPage(
   )
 )
 
-# --- SERVER ------------------------------------------------------------------
+  # --- SERVER ------------------------------------------------------------------
 server <- function(input, output, session) {
   
   `%||%` <- function(a, b) if (!is.null(a)) a else b
@@ -1355,7 +1359,7 @@ server <- function(input, output, session) {
     if (!is.null(input$season_rurality) && input$season_rurality != "All") {
       if ("rurality" %in% names(dat)) dat <- dplyr::filter(dat, rurality == input$season_rurality) else return(NULL)
     }
-    dplyr::filter(dat, !is.na(GEOID))
+    dplyr::filter(dat, !is.na(GEOID), !is.na(Hydroseq))
   })
   
   season_monthly <- reactive({
@@ -1364,6 +1368,10 @@ server <- function(input, output, session) {
     
     cols <- season_cols_for()
     
+    use_tracts <- isTRUE(input$season_use_tracts)
+    unit_lab   <- ifelse(use_tracts, "tracts", "segments")
+    
+    # long: keep BOTH GEOID and Hydroseq to switch units safely
     long <- dplyr::bind_rows(lapply(mon_codes, function(mm) {
       pct_col <- cols$pct(mm)
       ww_col  <- cols$ww(mm)
@@ -1371,6 +1379,7 @@ server <- function(input, output, session) {
       
       tibble::tibble(
         GEOID    = dat$GEOID,
+        Hydroseq = dat$Hydroseq,
         rurality = dat$rurality,
         mon_code = mm,
         month    = month_labels[mm],
@@ -1380,46 +1389,39 @@ server <- function(input, output, session) {
     }))
     req(nrow(long) > 0)
     
-    if (isTRUE(input$season_use_tracts)) {
-      long <- long %>%
-        dplyr::group_by(GEOID, mon_code, month) %>%
-        dplyr::summarise(
-          pct = stats::median(pct, na.rm = TRUE),
-          ww  = stats::median(ww,  na.rm = TRUE),
-          .groups = "drop"
-        )
-    }
-    
-    # impacted = %WW > 0 
+    # choose unit id
     long <- long %>%
-      dplyr::mutate(
-        impacted = is.finite(pct) & !is.na(pct) & pct > 0
+      dplyr::mutate(unit_id = if (use_tracts) GEOID else as.character(Hydroseq))
+    
+    # collapse to ONE value per unit_id x month
+    long_unit <- long %>%
+      dplyr::group_by(unit_id, mon_code, month) %>%
+      dplyr::summarise(
+        pct = stats::median(pct, na.rm = TRUE),
+        .groups = "drop"
+      ) %>%
+      dplyr::mutate(pct = dplyr::if_else(is.finite(pct), pct, NA_real_))
+    
+    # ever-impacted membership across months (units that have >0 at least once)
+    ever_imp <- long_unit %>%
+      dplyr::group_by(unit_id) %>%
+      dplyr::summarise(
+        ever_impacted = any(!is.na(pct) & pct > 0, na.rm = TRUE),
+        .groups = "drop"
       )
     
-    out <- long %>%
+    long_imp <- long_unit %>%
+      dplyr::inner_join(ever_imp, by = "unit_id") %>%
+      dplyr::filter(ever_impacted)
+    
+    # monthly summary (median + IQR) among ever-impacted units, zeros retained
+    out <- long_imp %>%
       dplyr::group_by(mon_code, month) %>%
       dplyr::summarise(
-        n_total     = dplyr::n(),
-        n_imp       = sum(impacted, na.rm = TRUE),
-        
-        med_pct_imp = ifelse(
-          n_imp > 0,
-          stats::median(pct[impacted], na.rm = TRUE),
-          NA_real_
-        ),
-        
-        lo_imp = ifelse(
-          n_imp > 0,
-          stats::quantile(pct[impacted], 0.25, na.rm = TRUE, names = FALSE),
-          NA_real_
-        ),
-        
-        hi_imp = ifelse(
-          n_imp > 0,
-          stats::quantile(pct[impacted], 0.75, na.rm = TRUE, names = FALSE),
-          NA_real_
-        ),
-        
+        n_units = dplyr::n(),
+        med_pct = stats::median(pct, na.rm = TRUE),
+        lo_iqr  = stats::quantile(pct, 0.25, na.rm = TRUE, names = FALSE),
+        hi_iqr  = stats::quantile(pct, 0.75, na.rm = TRUE, names = FALSE),
         .groups = "drop"
       ) %>%
       dplyr::mutate(
@@ -1430,51 +1432,186 @@ server <- function(input, output, session) {
     out
   })
   
+  season_stats <- reactive({
+    dat <- season_base()
+    req(dat)
+    
+    cols <- season_cols_for()
+    use_tracts <- isTRUE(input$season_use_tracts)
+    
+    long <- dplyr::bind_rows(lapply(mon_codes, function(mm) {
+      pct_col <- cols$pct(mm)
+      if (!pct_col %in% names(dat)) return(NULL)
+      tibble::tibble(
+        GEOID    = dat$GEOID,
+        Hydroseq = dat$Hydroseq,
+        mon_code = mm,
+        pct      = suppressWarnings(as.numeric(dat[[pct_col]]))
+      )
+    }))
+    req(nrow(long) > 0)
+    
+    long <- long %>%
+      dplyr::mutate(unit_id = if (use_tracts) GEOID else as.character(Hydroseq)) %>%
+      dplyr::group_by(unit_id, mon_code) %>%
+      dplyr::summarise(
+        pct = stats::median(pct, na.rm = TRUE),
+        .groups = "drop"
+      ) %>%
+      dplyr::mutate(pct = dplyr::if_else(is.finite(pct), pct, NA_real_))
+    
+    # ever-impacted membership
+    ever_imp <- long %>%
+      dplyr::group_by(unit_id) %>%
+      dplyr::summarise(ever_impacted = any(!is.na(pct) & pct > 0, na.rm = TRUE), .groups = "drop")
+    
+    long2 <- long %>%
+      dplyr::inner_join(ever_imp, by = "unit_id") %>%
+      dplyr::filter(ever_impacted)
+    
+    wide <- long2 %>% tidyr::pivot_wider(names_from = mon_code, values_from = pct)
+    wide_cc <- wide %>% tidyr::drop_na()
+    
+    if (nrow(wide_cc) < 10) {
+      return(list(n = nrow(wide_cc), friedman = NULL, pairwise = NULL))
+    }
+    
+    X <- as.matrix(wide_cc[, mon_codes, drop = FALSE])
+    fried <- stats::friedman.test(X)
+    
+    pairs <- combn(mon_codes, 2, simplify = FALSE)
+    pw <- lapply(pairs, function(p) {
+      a <- wide_cc[[p[1]]]; b <- wide_cc[[p[2]]]
+      wt <- stats::wilcox.test(a, b, paired = TRUE, exact = FALSE)
+      data.frame(m1 = p[1], m2 = p[2],
+                 med_diff = stats::median(a - b, na.rm = TRUE),
+                 p_value = wt$p.value,
+                 stringsAsFactors = FALSE)
+    }) %>% dplyr::bind_rows()
+    
+    pw$p_adj_BH <- p.adjust(pw$p_value, method = "BH")
+    
+    month_meds <- tibble::tibble(
+      mon_code = mon_codes,
+      month    = month.abb,
+      med      = apply(X, 2, stats::median, na.rm = TRUE)
+    ) %>% dplyr::arrange(dplyr::desc(med))
+    
+    list(n = nrow(wide_cc), friedman = fried, pairwise = pw, month_meds = month_meds)
+  })
+  
+  output$season_stats_text <- renderPrint({
+    s <- season_stats()
+    req(s)
+    
+    unit_lab <- ifelse(isTRUE(input$season_use_tracts), "tracts", "segments")
+    
+    if (is.null(s$friedman) || is.null(s$pairwise) || is.null(s$month_meds)) {
+      cat("Not enough complete units across all 12 months to run paired month-to-month tests.\n")
+      cat("Tip: switch to tract-level, or loosen missingness (but paired tests need complete cases).\n")
+      return(invisible(NULL))
+    }
+    
+    # 1) Overall test
+    cat("Overall seasonality (Friedman) p-value: ",
+        format.pval(s$friedman$p.value, digits = 2, eps = 1e-300),
+        "\n\n", sep = "")
+    
+    # 2) Ranked months by median
+    top_n <- 4
+    bot_n <- 4
+    cat("Highest months by median %WW (ever-impacted units):\n")
+    print(utils::head(s$month_meds, top_n), row.names = FALSE)
+    cat("\nLowest months by median %WW:\n")
+    print(utils::tail(s$month_meds, bot_n), row.names = FALSE)
+    
+    # 3) Only show “meaningful” significant pairwise differences
+    pw <- s$pairwise %>%
+      dplyr::mutate(
+        sig = !is.na(p_adj_BH) & p_adj_BH < 0.05,
+        abs_med_diff = abs(med_diff)
+      ) %>%
+      dplyr::filter(sig) %>%
+      dplyr::arrange(p_adj_BH, dplyr::desc(abs_med_diff))
+    
+    cat("\n")
+    
+    if (nrow(pw) == 0) {
+      cat("No month-to-month pairs are significant after BH correction (alpha = 0.05).\n")
+      return(invisible(NULL))
+    }
+    
+    show_n <- min(8, nrow(pw))
+    
+    cat(sprintf(
+      "Top significant month-to-month differences (BH-adjusted p < 0.05; showing %d):\n",
+      show_n
+    ))
+    
+    # Prettify month labels (01 -> Jan)
+    mm_to_abb <- function(mm) month.abb[as.integer(mm)]
+    
+    out <- pw %>%
+      dplyr::mutate(
+        month1 = mm_to_abb(m1),
+        month2 = mm_to_abb(m2),
+        med_diff = round(med_diff, 2),
+        p_adj_BH = formatC(p_adj_BH, format = "e", digits = 2)
+      ) %>%
+      dplyr::select(month1, month2, med_diff, p_adj_BH) %>%
+      utils::head(show_n)
+    
+    print(out, row.names = FALSE)
+    
+    cat("\nNotes:\n")
+    cat("  med_diff = median(month1 - month2) across the same units (paired).\n")
+    cat("  BH-adjusted p-values control false discovery rate across many pairwise tests.\n")
+  })
+  
   output$season_plot_median <- renderPlot({
     df <- season_monthly()
     req(df)
     
     src_lab  <- ifelse((input$season_src %||% "Gage-based") == "Gage-based", "gage-based", "NHDPlus-based")
     unit_lab <- ifelse(isTRUE(input$season_use_tracts), "tracts", "segments")
-    err_lab <- "IQR (25–75%)"
     
-    ggplot(df, aes(x = mon_code, y = med_pct_imp, group = 1)) +
+    ggplot(df, aes(x = mon_code, y = med_pct, group = 1)) +
       geom_line(linewidth = 1) +
       geom_point(size = 2.4) +
-      geom_errorbar(aes(ymin = lo_imp, ymax = hi_imp), width = 0.18) +
+      geom_errorbar(aes(ymin = lo_iqr, ymax = hi_iqr), width = 0.18) +
       scale_x_discrete(labels = month.abb) +
       labs(
         x = "Month",
-        y = "Median %WW among impacted (%WW > 0)",
+        y = paste0("Median %WW (ever-impacted ", unit_lab, "; zeros retained)"),
         title = paste0("Seasonality of wastewater influence (", src_lab, " denominator)"),
-        subtitle = paste0("Error bars: ", err_lab, " of %WW among impacted ", unit_lab)
+        subtitle = paste0("Error bars: IQR (25–75%) across ever-impacted ", unit_lab)
       ) +
       theme_minimal(base_size = 14)
   })
+  
   
   output$season_text <- renderPrint({
     df <- season_monthly()
     req(df)
     
     unit_lab <- ifelse(isTRUE(input$season_use_tracts), "tracts", "segments")
-    err_lab  <- input$season_err %||% "IQR (25–75%)"
     
     peak_med <- df %>%
-      dplyr::filter(med_pct_imp == max(med_pct_imp, na.rm = TRUE)) %>%
+      dplyr::filter(med_pct == max(med_pct, na.rm = TRUE)) %>%
       dplyr::slice(1)
     
-    cat("Monthly severity summary (among impacted only; %WW > 0):\n")
-    print(df %>% dplyr::select(mon_code, month, n_total, n_imp, med_pct_imp, lo_imp, hi_imp))
+    cat("Monthly summary (ever-impacted units only; zeros retained):\n")
+    print(df %>% dplyr::select(mon_code, month, n_units, med_pct, lo_iqr, hi_iqr))
     
     cat("\nInterpretation notes:\n")
-    cat(sprintf("  n_total = number of %s summarized that month.\n", unit_lab))
-    cat("  n_imp   = number of those with %WW > 0.\n")
-    cat(sprintf("  Error bars show %s of %%WW values among impacted %s.\n\n", err_lab, unit_lab))
+    cat(sprintf("  n_units = number of ever-impacted %s with a value that month.\n", unit_lab))
+    cat("  Error bars show IQR (25–75%) of %WW across those units.\n\n")
     
-    cat("Peak median severity month (among impacted):\n")
+    cat("Peak median month:\n")
     cat(sprintf("  %s (%s): median %.1f%% (IQR %.1f–%.1f%%)\n",
                 as.character(peak_med$month), as.character(peak_med$mon_code),
-                peak_med$med_pct_imp, peak_med$lo_imp, peak_med$hi_imp))
+                peak_med$med_pct, peak_med$lo_iqr, peak_med$hi_iqr))
+   
   })
   
   # ================= CEJST & EQUITY TAB LOGIC =================
