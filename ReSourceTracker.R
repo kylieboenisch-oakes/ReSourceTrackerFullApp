@@ -857,12 +857,14 @@ ui <- navbarPage(
             inline   = FALSE
           ),
           
-          radioButtons(
-            "cejst_src", "Denominator source (severity only)",
-            choices  = c("Gage-based", "NHDPlus-based"),
-            selected = "Gage-based",
-            inline   = FALSE
-          ),
+          conditionalPanel(
+            condition = "input.cejst_mode == 'Severity'",
+            radioButtons(
+              "cejst_src", "Denominator source (severity only)",
+              choices  = c("Gage-based", "NHDPlus-based"),
+              selected = "Gage-based",
+              inline   = FALSE
+            )),
           
           selectInput(
             "cejst_month", "Month (flow conditions)",
@@ -1099,6 +1101,8 @@ ui <- navbarPage(
 # --- SERVER ------------------------------------------------------------------
 server <- function(input, output, session) {
   
+  `%||%` <- function(a, b) if (!is.null(a)) a else b
+  
   # ---- GAGES (markers; monthly stats) ---------------------------------------
   usgs_gages <- readr::read_csv(
     "/Users/kylieboenischoakes/Library/CloudStorage/OneDrive-UCB-O365/General/Boenisch-Oakes, Kylie/Research/Chapter 4/CO_Seasonal_Flow_Summary_Nov2025.csv",
@@ -1294,9 +1298,13 @@ server <- function(input, output, session) {
   # ================= CEJST & EQUITY TAB LOGIC =================
   
   cejst_pct_col <- reactive({
-    req(input$cejst_month, input$cejst_src)
+    req(input$cejst_month)
     m <- input$cejst_month
-    if (identical(input$cejst_src, "Gage-based")) paste0("pct_mean_", m) else paste0("pct_mean_", m, "_nhd")
+    
+    # Only used for Severity; default safely if not present
+    src <- input$cejst_src %||% "Gage-based"
+    
+    if (identical(src, "Gage-based")) paste0("pct_mean_", m) else paste0("pct_mean_", m, "_nhd")
   })
   
   cejst_summary <- reactive({
@@ -1443,13 +1451,13 @@ server <- function(input, output, session) {
     req(df)
     df$var_bin <- droplevels(df$var_bin)
     
-    var <- input$cejst_var_box
-    denom_lab <- ifelse(input$cejst_src == "Gage-based", "gage-based", "NHDPlus-based")
+    var  <- input$cejst_var_box
     mlab <- month_labels[input$cejst_month]
     
-    if (identical(input$cejst_mode, "Prevalence")) {
+    mode <- input$cejst_mode %||% "Prevalence"  # safe default
+    
+    if (identical(mode, "Prevalence")) {
       
-      # Summarize share and 95% CI (Wilson)
       prev_sum <- df %>%
         dplyr::group_by(var_bin) %>%
         dplyr::summarise(
@@ -1459,16 +1467,19 @@ server <- function(input, output, session) {
           .groups = "drop"
         )
       
-      # Wilson CI
       z <- stats::qnorm(0.975)
+      
       prev_sum <- prev_sum %>%
         dplyr::mutate(
-          denom = 1 + z^2 / n,
+          denom  = 1 + z^2 / n,
           center = (prop + z^2 / (2 * n)) / denom,
-          half = (z * sqrt((prop * (1 - prop) / n) + (z^2 / (4 * n^2)))) / denom,
-          lo = pmax(0, center - half),
-          hi = pmin(1, center + half),
-          label = paste0(k, "/", n)
+          half   = (z * sqrt((prop * (1 - prop) / n) + (z^2 / (4 * n^2)))) / denom,
+          lo     = pmax(0, center - half),
+          hi     = pmin(1, center + half)
+        ) %>%
+        dplyr::mutate(
+          label  = paste0(round(100 * prop, 1), "%  (", k, "/", n, ")"),
+          y_text = pmin(hi + 0.04, 1.08)
         )
       
       title_txt <- paste0(
@@ -1477,16 +1488,22 @@ server <- function(input, output, session) {
         " (", mlab, "; prevalence uses WW>0 and is denominator-independent)"
       )
       
-      ggplot(prev_sum, aes(x = var_bin, y = prop)) +
-        geom_col() +
-        geom_errorbar(aes(ymin = lo, ymax = hi), width = 0.15) +
+      y_top <- min(1.10, max(prev_sum$hi, na.rm = TRUE) + 0.12)
+      
+      ggplot(prev_sum, aes(x = var_bin, y = prop, fill = var_bin)) +
+        geom_col(width = 0.75, color = "white", linewidth = 0.2) +
         geom_text(
-          aes(label = paste0(round(100 * prop, 1), "%  (", label, ")")),
-          vjust = -0.35,
-          size = 4.3,
+          aes(label = paste0(round(100 * prop, 1), "% (", k, "/", n, ")")),
+          vjust = -0.4,
+          size = 4.2,
           fontface = "bold"
         ) +
-        scale_y_continuous(limits = c(0, 1), labels = scales::percent_format(accuracy = 1)) +
+        scale_fill_viridis_d(option = "C", end = 0.9) +
+        scale_y_continuous(
+          limits = c(0, 1.1),
+          labels = scales::percent_format(accuracy = 1),
+          expand = expansion(mult = c(0, 0.02))
+        ) +
         labs(
           x = if (identical(var, "rurality")) "Rurality category" else paste0("Bins of ", var),
           y = "Share of tracts with any wastewater-impacted segment",
@@ -1494,6 +1511,7 @@ server <- function(input, output, session) {
         ) +
         theme_minimal(base_size = 15) +
         theme(
+          legend.position = "none",
           axis.text.x = element_text(
             angle = if (identical(var, "rurality")) 0 else 25,
             hjust = if (identical(var, "rurality")) 0.5 else 1,
@@ -1507,7 +1525,10 @@ server <- function(input, output, session) {
       
     } else {
       
-      # ---- SEVERITY PLOT (median-only) ----
+      # Severity branch
+      src <- input$cejst_src %||% "Gage-based"
+      denom_lab <- ifelse(src == "Gage-based", "gage-based", "NHDPlus-based")
+      
       ymax <- max(df$metric_value, na.rm = TRUE)
       
       sev_sum <- df %>%
