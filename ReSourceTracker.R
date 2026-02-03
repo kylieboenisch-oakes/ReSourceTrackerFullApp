@@ -931,7 +931,7 @@ ui <- navbarPage(
         
         column(
           width = 9,
-          h3("Exposure plot: by CEJST indicator or Rurality"),
+          h3("Exposure Plot: By CEJST Indicator or Rurality"),
           plotOutput("cejst_plot", height = "520px"),
           tags$hr(),
           h4("Statistical comparison between groups"),
