@@ -14,7 +14,23 @@ library(viridisLite)
 # --- Constants ---------------------------------------------------------------
 mon_codes    <- sprintf("%02d", 1:12)          # "01"–"12"
 month_labels <- setNames(month.name, mon_codes)  # names "01".."12" → "January"...
-
+month_colors <- setNames(
+  c(
+    "#3B4F8F", # 01 Jan  - deep cool blue
+    "#4B6CB7", # 02 Feb  - cooler blue
+    "#3C9D82", # 03 Mar  - teal (early spring)
+    "#54B887", # 04 Apr  - fresh green
+    "#7BC96F", # 05 May  - brighter green
+    "#F4D35E", # 06 Jun  - soft yellow
+    "#F6B35E", # 07 Jul  - warm golden
+    "#F28E52", # 08 Aug  - orange
+    "#E76F51", # 09 Sep  - reddish orange
+    "#D95F5F", # 10 Oct  - warm red
+    "#A8558C", # 11 Nov  - magenta
+    "#6D4C9B"  # 12 Dec  - cool purple
+  ),
+  mon_codes
+)
 # --- Load Datasets -----------------------------------------------------------
 
 # Drinking water treatment plants
@@ -898,10 +914,18 @@ ui <- navbarPage(
             choices = NULL
           ),
           
-          sliderInput(
-            "cejst_nbins",
-            "Number of bins (numeric variables only)",
-            min = 2, max = 6, value = 4, step = 1
+          conditionalPanel(
+            condition = "input.cejst_var_box != 'rurality'",
+            sliderInput(
+              "cejst_nbins",
+              "Number of bins (numeric variables only)",
+              min   = 2,
+              max   = 6,
+              value = 4,
+              step  = 1,
+              round = TRUE,    # only whole-number values
+              ticks = FALSE    # <-- hide tick marks & their labels
+            )
           )
         ),
         
@@ -948,7 +972,7 @@ ui <- navbarPage(
           ),
           helpText("Tract-level collapses many segments into one value per tract per month."),
           
-          tags$hr(),
+          tags$hr()
           
 
         ),
@@ -1053,7 +1077,7 @@ ui <- navbarPage(
               "health, climate, and pollution burden indicators. These fields ",
               "are joined to each tract and then intersected with the stream ",
               "network to summarize wastewater exposure by community."
-            ),
+            )
           ),
           
           h4("6. Processed intermediate tables"),
@@ -1149,7 +1173,7 @@ ui <- navbarPage(
   )
 )
 
-  # --- SERVER ------------------------------------------------------------------
+# --- SERVER ------------------------------------------------------------------
 server <- function(input, output, session) {
   
   `%||%` <- function(a, b) if (!is.null(a)) a else b
@@ -1210,6 +1234,19 @@ server <- function(input, output, session) {
   
   filtered_flowlines <- reactive({ flowlines })
   
+  # ---- Shared ggplot theme for all app plots --------------------------------
+  theme_app <- function() {
+    theme_minimal(base_size = 15) +
+      theme(
+        plot.title    = element_text(size = 16, face = "bold"),
+        plot.subtitle = element_text(size = 13),
+        axis.title.x  = element_text(size = 15, face = "bold"),
+        axis.title.y  = element_text(size = 15, face = "bold"),
+        axis.text.x   = element_text(size = 13, face = "bold"),
+        axis.text.y   = element_text(size = 13, face = "bold"),
+        legend.position = "none"
+      )
+  }
   # ---- Precompute flowlines–CEJST join for equity tab ----------------------
   flowlines_4326 <- sf::st_transform(flowlines, 4326)
   fl_cejst_sf <- sf::st_join(flowlines_4326, tracts_sf, left = TRUE)
@@ -1239,6 +1276,7 @@ server <- function(input, output, session) {
       selected = var_values[1]
     )
   })
+  
   
   # ---- BASE MAP (Map tab) ----------------------------------------------------
   output$map <- renderLeaflet({
@@ -1333,8 +1371,11 @@ server <- function(input, output, session) {
       )
     }
     
-    leaflet::leafletProxy("map") %>%
+    proxy <- leaflet::leafletProxy("map") %>%
       leaflet::clearGroup("Streams") %>%
+      # remove old legends (but keep the layers control)
+      leaflet::removeControl("pctLegend") %>%
+      leaflet::removeControl("symbolLegend") %>%
       leaflet::addPolylines(
         data   = dat,
         weight = ~scales::rescale(log1p(QE_MA), to = c(0.2, 4)),
@@ -1344,7 +1385,55 @@ server <- function(input, output, session) {
         popupOptions = leaflet::popupOptions(maxWidth = 600),
         group   = "Streams"
       )
+    
+    # Continuous legend for %WW colors
+    proxy <- proxy %>%
+      leaflet::addLegend(
+        position = "bottomright",
+        pal      = pal,
+        values   = c(0, 100),  # 0–100% range
+        title    = paste0("% Wastewater (", input$src, ", ", mlab, ")"),
+        opacity  = 1,
+        labFormat = leaflet::labelFormat(suffix = "%"),
+        layerId  = "pctLegend"
+      )
+  
+    # Custom HTML legend with circle markers
+    symbol_legend_html <- HTML(
+      "<div style='background: white; padding: 6px 8px; font-size: 12px;
+               box-shadow: 0 0 10px rgba(0,0,0,0.2);'>
+     <b>Map symbols</b><br>
+     <div>
+       <span style='display:inline-block; width:10px; height:10px;
+                    border-radius:50%; background:blue; margin-right:6px;'></span>
+       Drinking water treatment plant (DWTP)
+     </div>
+     <div>
+       <span style='display:inline-block; width:10px; height:10px;
+                    border-radius:50%; background:red; margin-right:6px;'></span>
+       Wastewater treatment plant (WWTP)
+     </div>
+     <div>
+       <span style='display:inline-block; width:10px; height:10px;
+                    border-radius:50%; background:black; margin-right:6px;'></span>
+       USGS gage
+     </div>
+     <div style='margin-top:4px;'>
+       <span style='display:inline-block; width:20px; height:3px;
+                    background:#d9d9d9; margin-right:6px;'></span>
+       Stream with no %WW data
+     </div>
+   </div>"
+    )
+    
+    proxy %>%
+      leaflet::addControl(
+        html     = symbol_legend_html,
+        position = "bottomleft",
+        layerId  = "symbolLegend"
+      )
   })
+  
   # ================= SEASONALITY TAB LOGIC ====================
   season_cols_for <- reactive({
     src <- input$season_src %||% "Gage-based"
@@ -1418,7 +1507,8 @@ server <- function(input, output, session) {
     out <- long_imp %>%
       dplyr::group_by(mon_code, month) %>%
       dplyr::summarise(
-        n_units = dplyr::n(),
+        n_units_total = dplyr::n_distinct(unit_id),
+        n_units       = sum(!is.na(pct)),
         med_pct = stats::median(pct, na.rm = TRUE),
         lo_iqr  = stats::quantile(pct, 0.25, na.rm = TRUE, names = FALSE),
         hi_iqr  = stats::quantile(pct, 0.75, na.rm = TRUE, names = FALSE),
@@ -1426,7 +1516,7 @@ server <- function(input, output, session) {
       ) %>%
       dplyr::mutate(
         mon_code = factor(mon_code, levels = mon_codes),
-        month    = factor(month, levels = month_labels[mon_codes])
+        month    = factor(month, levels = unname(month_labels[mon_codes]))
       )
     
     out
@@ -1493,7 +1583,7 @@ server <- function(input, output, session) {
     
     month_meds <- tibble::tibble(
       mon_code = mon_codes,
-      month    = month.abb,
+      month    = unname(month_labels[mon_codes]),
       med      = apply(X, 2, stats::median, na.rm = TRUE)
     ) %>% dplyr::arrange(dplyr::desc(med))
     
@@ -1513,9 +1603,12 @@ server <- function(input, output, session) {
     }
     
     # 1) Overall test
-    cat("Overall seasonality (Friedman) p-value: ",
-        format.pval(s$friedman$p.value, digits = 2, eps = 1e-300),
-        "\n\n", sep = "")
+    cat(sprintf("Complete paired units (n_complete): %d\n", s$n))
+    cat("Overall seasonality (Friedman):\n")
+    cat(sprintf("  chi-squared = %.3f, df = %d, p = %s\n\n",
+                unname(s$friedman$statistic),
+                unname(s$friedman$parameter),
+                format.pval(s$friedman$p.value, digits = 2, eps = 1e-100)))
     
     # 2) Ranked months by median
     top_n <- 4
@@ -1553,12 +1646,16 @@ server <- function(input, output, session) {
     
     out <- pw %>%
       dplyr::mutate(
-        month1 = mm_to_abb(m1),
-        month2 = mm_to_abb(m2),
+        month1   = mm_to_abb(m1),
+        month2   = mm_to_abb(m2),
         med_diff = round(med_diff, 2),
-        p_adj_BH = formatC(p_adj_BH, format = "e", digits = 2)
+        p_adj_BH_fmt = ifelse(
+          p_adj_BH < 1e-100,
+          "< 1e-100",
+          formatC(p_adj_BH, format = "e", digits = 2)
+        )
       ) %>%
-      dplyr::select(month1, month2, med_diff, p_adj_BH) %>%
+      dplyr::select(month1, month2, med_diff, p_adj_BH = p_adj_BH_fmt) %>%
       utils::head(show_n)
     
     print(out, row.names = FALSE)
@@ -1575,18 +1672,39 @@ server <- function(input, output, session) {
     src_lab  <- ifelse((input$season_src %||% "Gage-based") == "Gage-based", "gage-based", "NHDPlus-based")
     unit_lab <- ifelse(isTRUE(input$season_use_tracts), "tracts", "segments")
     
+    # y-limit with a bit of headroom
+    ymax <- max(df$hi_iqr, na.rm = TRUE)
+    
     ggplot(df, aes(x = mon_code, y = med_pct, group = 1)) +
-      geom_line(linewidth = 1) +
-      geom_point(size = 2.4) +
-      geom_errorbar(aes(ymin = lo_iqr, ymax = hi_iqr), width = 0.18) +
-      scale_x_discrete(labels = month.abb) +
+      # IQR ribbon: one neutral fill for all months (no varying aesthetics here)
+      geom_ribbon(
+        aes(ymin = lo_iqr, ymax = hi_iqr),
+        fill  = "grey85",
+        alpha = 0.4,
+        color = NA
+      ) +
+      # Seasonal colors for line + points
+      geom_line(aes(color = mon_code), linewidth = 1.1) +
+      geom_point(aes(color = mon_code), size = 2.8) +
+      
+      scale_x_discrete(labels = setNames(month.abb, mon_codes)) +
+      scale_color_manual(values = month_colors, guide = "none") +
+      
+      coord_cartesian(ylim = c(0, ymax * 1.12)) +
+      
       labs(
         x = "Month",
         y = paste0("Median %WW (ever-impacted ", unit_lab, "; zeros retained)"),
         title = paste0("Seasonality of wastewater influence (", src_lab, " denominator)"),
-        subtitle = paste0("Error bars: IQR (25–75%) across ever-impacted ", unit_lab)
+        subtitle = paste0("Shaded band: IQR (25–75%) across ever-impacted ", unit_lab)
       ) +
-      theme_minimal(base_size = 14)
+      theme_app() +
+      theme(
+        axis.text.x = element_text(
+          angle = 0,
+          hjust = 0.5
+        )
+      )
   })
   
   
@@ -1623,24 +1741,34 @@ server <- function(input, output, session) {
     # Only used for Severity; default safely if not present
     src <- input$cejst_src %||% "Gage-based"
     
-    if (identical(src, "Gage-based")) paste0("pct_mean_", m) else paste0("pct_mean_", m, "_nhd")
+    if (identical(src, "Gage-based")) {
+      paste0("pct_mean_", m)
+    } else {
+      paste0("pct_mean_", m, "_nhd")
+    }
   })
   
   cejst_summary <- reactive({
     req(input$cejst_mode, input$rurality, input$cejst_month)
     
-    m <- input$cejst_month
+    m       <- input$cejst_month
     ww_col  <- paste0("WW_cum_mean_", m)   # prevalence uses numerator-only
     pct_col <- cejst_pct_col()            # severity uses denominator-specific %WW
     
     dat <- fl_cejst
     
+    # Filter by rurality if requested
     if (!is.null(input$rurality) && input$rurality != "All") {
-      if ("rurality" %in% names(dat)) dat <- dplyr::filter(dat, rurality == input$rurality) else return(NULL)
+      if ("rurality" %in% names(dat)) {
+        dat <- dplyr::filter(dat, rurality == input$rurality)
+      } else {
+        return(NULL)
+      }
     }
     
     dat <- dplyr::filter(dat, !is.na(GEOID))
     
+    # numeric CEJST columns from original cejst object
     cejst_num_cols <- names(cejst)[sapply(cejst, is.numeric)]
     
     # ---- PREVALENCE: tract has ANY impacted segment (0/1) -------------------
@@ -1659,7 +1787,11 @@ server <- function(input, output, session) {
         dplyr::summarise(
           any_impacted = as.integer(any(impacted, na.rm = TRUE)),
           metric_value = any_impacted, # 0/1 per tract
-          dplyr::across(dplyr::all_of(cejst_num_cols), ~ dplyr::first(.x), .names = "{.col}"),
+          dplyr::across(
+            dplyr::all_of(cejst_num_cols),
+            ~ dplyr::first(.x),
+            .names = "{.col}"
+          ),
           rurality = dplyr::first(rurality),
           .groups = "drop"
         )
@@ -1684,7 +1816,11 @@ server <- function(input, output, session) {
       dplyr::summarise(
         n_segments_total = dplyr::n(),
         n_impacted       = sum(impacted, na.rm = TRUE),
-        dplyr::across(dplyr::all_of(cejst_num_cols), ~ dplyr::first(.x), .names = "{.col}"),
+        dplyr::across(
+          dplyr::all_of(cejst_num_cols),
+          ~ dplyr::first(.x),
+          .names = "{.col}"
+        ),
         rurality = dplyr::first(rurality),
         .groups = "drop"
       )
@@ -1711,9 +1847,12 @@ server <- function(input, output, session) {
     req(tab)
     
     var <- input$cejst_var_box
-    req(!is.null(var))
+    req(var)
     
+    # --- Rurality path (categorical bins) ---
     if (identical(var, "rurality")) {
+      req("rurality" %in% names(tab))
+      
       df <- tab %>%
         dplyr::select(GEOID, metric_value, rurality) %>%
         dplyr::filter(is.finite(metric_value), !is.na(rurality))
@@ -1722,49 +1861,163 @@ server <- function(input, output, session) {
       return(df)
     }
     
+    # --- Numeric CEJST variable path ---
     req(var %in% names(tab))
     
     df <- tab %>%
-      dplyr::select(GEOID, metric_value, !!var := .data[[var]]) %>%
-      dplyr::filter(is.finite(metric_value), is.finite(.data[[var]]))
+      dplyr::transmute(
+        GEOID,
+        metric_value,
+        var_value = suppressWarnings(as.numeric(.data[[var]]))
+      ) %>%
+      dplyr::filter(is.finite(metric_value), is.finite(var_value))
     
     req(nrow(df) > 0)
     
-    nb <- max(2, min(6, input$cejst_nbins))
+    # Clamp bins to something valid
+    cur_nb <- input$cejst_nbins %||% 4L
+    nb     <- max(2L, min(6L, as.integer(cur_nb)))
     
-    if (length(unique(df[[var]])) == 1) {
+    n_uniq <- dplyr::n_distinct(df$var_value)
+    if (n_uniq <= 1) {
       df$var_bin <- factor("All tracts")
       return(df)
     }
     
-    probs <- seq(0, 1, length.out = nb + 1)
-    brks  <- stats::quantile(df[[var]], probs = probs, na.rm = TRUE)
-    brks  <- unique(brks)
+    nb_eff <- min(nb, n_uniq)
     
-    if (length(brks) <= 2) {
-      df$var_bin <- factor("All tracts")
-      return(df)
-    }
+    # bin by rank -> stable bins even with ties
+    df <- df %>%
+      dplyr::mutate(
+        .r      = dplyr::dense_rank(var_value),
+        .bin_id = dplyr::ntile(.r, nb_eff)
+      )
     
-    k <- length(brks) - 1
-    lefts  <- brks[-length(brks)]
-    rights <- brks[-1]
-    bin_labels <- paste0("[", round(lefts, 2), ", ", round(rights, 2), "]")
-    if (k >= 1) bin_labels[1] <- paste0(bin_labels[1], " (lowest)")
-    if (k >= 2) bin_labels[k] <- paste0(bin_labels[k], " (highest)")
+    # label bins by actual value ranges
+    lab_tbl <- df %>%
+      dplyr::group_by(.bin_id) %>%
+      dplyr::summarise(
+        lo = min(var_value, na.rm = TRUE),
+        hi = max(var_value, na.rm = TRUE),
+        .groups = "drop"
+      ) %>%
+      dplyr::arrange(.bin_id) %>%
+      dplyr::mutate(
+        label = paste0("[", round(lo, 3), ", ", round(hi, 3), "]"),
+        label = dplyr::if_else(.bin_id == 1, paste0(label, " (lowest)"), label),
+        label = dplyr::if_else(.bin_id == dplyr::n(), paste0(label, " (highest)"), label)
+      )
     
-    df$var_bin <- cut(
-      df[[var]],
-      breaks = brks,
-      include.lowest = TRUE,
-      labels = bin_labels
-    )
+    # Make sure levels are unique (avoid duplicated factor level error)
+    lab_levels <- unique(lab_tbl$label)
+    
+    df <- df %>%
+      dplyr::left_join(
+        lab_tbl %>% dplyr::select(.bin_id, label),
+        by = ".bin_id"
+      ) %>%
+      dplyr::mutate(
+        var_bin = factor(label, levels = lab_levels)
+      ) %>%
+      dplyr::select(GEOID, metric_value, var_bin)
     
     df
   })
   
-  # ---- PLOTTING METHOD FOR PREVALENCE ------------------------------
-  # Prevalence is binary at tract-level -> plot % impacted per bin with binomial CI.
+  # ---- Dynamic max bins for slider (mode-specific, and respects label merging) ----
+  observeEvent({
+    list(
+      input$cejst_var_box,
+      input$cejst_mode,
+      input$cejst_month,
+      input$rurality,
+      input$cejst_src
+    )
+  }, {
+    var <- input$cejst_var_box
+    req(var)
+    
+    # If rurality, slider is irrelevant (hidden), but we'll pin it safely anyway
+    if (identical(var, "rurality")) {
+      updateSliderInput(
+        session, "cejst_nbins",
+        min   = 2,
+        max   = 2,
+        value = 2
+      )
+      return()
+    }
+    
+    tab <- cejst_summary()
+    req(tab)
+    req("metric_value" %in% names(tab))
+    req(var %in% names(tab))
+    
+    # Same numeric-filtering logic as cejst_binned()
+    df <- tab %>%
+      dplyr::transmute(
+        GEOID,
+        metric_value,
+        var_value = suppressWarnings(as.numeric(.data[[var]]))
+      ) %>%
+      dplyr::filter(
+        is.finite(metric_value),
+        is.finite(var_value)
+      )
+    
+    if (!nrow(df)) return()
+    
+    # Helper: compute the largest k (<= 6) that yields k DISTINCT labels
+    max_feasible_bins <- function(v) {
+      n_uniq <- dplyr::n_distinct(v)
+      if (n_uniq <= 1) return(1L)
+      
+      max_try <- min(6L, n_uniq)
+      
+      for (k in seq(from = max_try, to = 2L, by = -1L)) {
+        df_k <- tibble::tibble(var_value = v) %>%
+          dplyr::mutate(
+            .r      = dplyr::dense_rank(var_value),
+            .bin_id = dplyr::ntile(.r, k)
+          )
+        
+        lab_tbl <- df_k %>%
+          dplyr::group_by(.bin_id) %>%
+          dplyr::summarise(
+            lo = min(var_value, na.rm = TRUE),
+            hi = max(var_value, na.rm = TRUE),
+            .groups = "drop"
+          ) %>%
+          dplyr::arrange(.bin_id) %>%
+          dplyr::mutate(
+            label = paste0("[", round(lo, 3), ", ", round(hi, 3), "]"),
+            label = dplyr::if_else(.bin_id == 1, paste0(label, " (lowest)"), label),
+            label = dplyr::if_else(.bin_id == dplyr::n(), paste0(label, " (highest)"), label)
+          )
+        
+        # If we really have k distinct labels, k is feasible
+        if (length(unique(lab_tbl$label)) == k) {
+          return(k)
+        }
+      }
+      
+      # Fall back to 1; we'll clamp to at least 2 below
+      1L
+    }
+    
+    mx_eff <- max_feasible_bins(df$var_value)
+    mx     <- max(2L, min(6L, as.integer(mx_eff)))
+    
+    updateSliderInput(
+      session,
+      "cejst_nbins",
+      min   = 2,
+      max   = mx,
+      value = mx  # default to the *largest* feasible number of bins
+    )
+  }, ignoreInit = FALSE)
+  
+  # ---- Plotting: Prevalence / Severity ---------------------------------
   output$cejst_plot <- renderPlot({
     df <- cejst_binned()
     req(df)
@@ -1773,15 +2026,15 @@ server <- function(input, output, session) {
     var  <- input$cejst_var_box
     mlab <- month_labels[input$cejst_month]
     
-    mode <- input$cejst_mode %||% "Prevalence"  # safe default
+    mode <- input$cejst_mode %||% "Prevalence"
     
     if (identical(mode, "Prevalence")) {
       
       prev_sum <- df %>%
         dplyr::group_by(var_bin) %>%
         dplyr::summarise(
-          n = dplyr::n(),
-          k = sum(metric_value == 1, na.rm = TRUE),
+          n    = dplyr::n(),
+          k    = sum(metric_value == 1, na.rm = TRUE),
           prop = ifelse(n > 0, k / n, NA_real_),
           .groups = "drop"
         )
@@ -1795,10 +2048,6 @@ server <- function(input, output, session) {
           half   = (z * sqrt((prop * (1 - prop) / n) + (z^2 / (4 * n^2)))) / denom,
           lo     = pmax(0, center - half),
           hi     = pmin(1, center + half)
-        ) %>%
-        dplyr::mutate(
-          label  = paste0(round(100 * prop, 1), "%  (", k, "/", n, ")"),
-          y_text = pmin(hi + 0.04, 1.08)
         )
       
       title_txt <- paste0(
@@ -1806,8 +2055,6 @@ server <- function(input, output, session) {
         ifelse(identical(var, "rurality"), "Rurality", var),
         " (", mlab, "; prevalence uses WW>0 and is denominator-independent)"
       )
-      
-      y_top <- min(1.10, max(prev_sum$hi, na.rm = TRUE) + 0.12)
       
       ggplot(prev_sum, aes(x = var_bin, y = prop, fill = var_bin)) +
         geom_col(width = 0.75, color = "white", linewidth = 0.2) +
@@ -1828,24 +2075,17 @@ server <- function(input, output, session) {
           y = "Share of tracts with any wastewater-impacted segment",
           title = title_txt
         ) +
-        theme_minimal(base_size = 15) +
+        theme_app() +
         theme(
-          legend.position = "none",
           axis.text.x = element_text(
             angle = if (identical(var, "rurality")) 0 else 25,
-            hjust = if (identical(var, "rurality")) 0.5 else 1,
-            size  = 13,
-            face  = "bold"
-          ),
-          axis.text.y = element_text(size = 13, face = "bold"),
-          axis.title  = element_text(size = 15, face = "bold"),
-          plot.title  = element_text(size = 16, face = "bold")
+            hjust = if (identical(var, "rurality")) 0.5 else 1
+          )
         )
       
     } else {
       
-      # Severity branch
-      src <- input$cejst_src %||% "Gage-based"
+      src       <- input$cejst_src %||% "Gage-based"
       denom_lab <- ifelse(src == "Gage-based", "gage-based", "NHDPlus-based")
       
       ymax <- max(df$metric_value, na.rm = TRUE)
@@ -1882,18 +2122,12 @@ server <- function(input, output, session) {
             " (", mlab, ", ", denom_lab, " denominator)"
           )
         ) +
-        theme_minimal(base_size = 15) +
+        theme_app() +
         theme(
-          legend.position = "none",
           axis.text.x = element_text(
             angle = if (identical(var, "rurality")) 0 else 25,
-            hjust = if (identical(var, "rurality")) 0.5 else 1,
-            size  = 13,
-            face  = "bold"
-          ),
-          axis.text.y = element_text(size = 13, face = "bold"),
-          axis.title  = element_text(size = 15, face = "bold"),
-          plot.title  = element_text(size = 16, face = "bold")
+            hjust = if (identical(var, "rurality")) 0.5 else 1
+          )
         )
     }
   })
@@ -1923,8 +2157,12 @@ server <- function(input, output, session) {
       chi <- try(suppressWarnings(chisq.test(tab)), silent = TRUE)
       if (!inherits(chi, "try-error")) {
         cat("Chi-squared test (overall differences in prevalence across bins):\n")
-        cat(sprintf("  X-squared = %.3f, df = %d, p-value = %.3e\n\n",
-                    unname(chi$statistic), unname(chi$parameter), chi$p.value))
+        cat(sprintf(
+          "  X-squared = %.3f, df = %d, p-value = %.3e\n\n",
+          unname(chi$statistic),
+          unname(chi$parameter),
+          chi$p.value
+        ))
       } else {
         cat("Could not compute chi-squared test.\n\n")
       }
@@ -1933,8 +2171,8 @@ server <- function(input, output, session) {
       prev_sum <- df %>%
         dplyr::group_by(var_bin) %>%
         dplyr::summarise(
-          n = dplyr::n(),
-          k = sum(metric_value == 1, na.rm = TRUE),
+          n    = dplyr::n(),
+          k    = sum(metric_value == 1, na.rm = TRUE),
           prop = k / n,
           .groups = "drop"
         )
@@ -1949,10 +2187,15 @@ server <- function(input, output, session) {
         pw <- lapply(pairs, function(p) {
           a <- prev_sum[prev_sum$var_bin == p[1], ]
           b <- prev_sum[prev_sum$var_bin == p[2], ]
-          tt <- prop.test(x = c(a$k, b$k), n = c(a$n, b$n), correct = FALSE)
+          tt <- prop.test(
+            x = c(a$k, b$k),
+            n = c(a$n, b$n),
+            correct = FALSE
+          )
           data.frame(
-            bin1 = p[1], bin2 = p[2],
-            p_value = tt$p.value,
+            bin1      = p[1],
+            bin2      = p[2],
+            p_value   = tt$p.value,
             diff_prop = (a$k / a$n) - (b$k / b$n),
             stringsAsFactors = FALSE
           )
@@ -1963,7 +2206,7 @@ server <- function(input, output, session) {
         cat("Pairwise proportion tests (BH-adjusted):\n")
         pw_print <- pw %>%
           dplyr::mutate(
-            p_value = formatC(p_value, format = "e", digits = 2),
+            p_value  = formatC(p_value,  format = "e", digits = 2),
             p_adj_BH = formatC(p_adj_BH, format = "e", digits = 2),
             diff_prop = round(diff_prop, 3)
           )
@@ -1985,8 +2228,12 @@ server <- function(input, output, session) {
       }
       
       cat("Kruskal–Wallis test for differences between bins:\n")
-      cat(sprintf("  chi-squared = %.3f, df = %d, p-value = %.3e\n\n",
-                  kw$statistic, kw$parameter, kw$p.value))
+      cat(sprintf(
+        "  chi-squared = %.3f, df = %d, p-value = %.3e\n\n",
+        kw$statistic,
+        kw$parameter,
+        kw$p.value
+      ))
       
       if (kw$p.value < 0.05) {
         cat("Pairwise comparisons (Wilcoxon, BH-adjusted p-values):\n\n")
@@ -1995,10 +2242,14 @@ server <- function(input, output, session) {
           silent = TRUE
         )
         if (!inherits(pw, "try-error")) {
-          pmat <- pw$p.value
+          pmat    <- pw$p.value
           fmt_pmat <- pmat
           if (!is.null(pmat)) {
-            fmt_pmat[] <- ifelse(is.na(pmat), NA, formatC(pmat, format = "e", digits = 2))
+            fmt_pmat[] <- ifelse(
+              is.na(pmat),
+              NA,
+              formatC(pmat, format = "e", digits = 2)
+            )
           }
           print(fmt_pmat, quote = FALSE)
         } else {
@@ -2012,6 +2263,7 @@ server <- function(input, output, session) {
       cat("  Severity uses %WW for the chosen denominator and is conditional on %WW > 0 (impacted segments only).\n")
     }
   })
+  
 }
 
 # --- Launch App -------------------------------------------------------------
