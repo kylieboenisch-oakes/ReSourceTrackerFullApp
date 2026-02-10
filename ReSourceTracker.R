@@ -31,6 +31,12 @@ month_colors <- setNames(
   ),
   mon_codes
 )
+# Consistent colors for rurality categories (Urban / Suburban / Rural)
+rurality_colors <- c(
+  "Urban"    = "#1b9e77",
+  "Suburban" = "#7570b3",
+  "Rural"    = "#d95f02"
+)
 # --- Load Datasets -----------------------------------------------------------
 
 # Drinking water treatment plants
@@ -68,7 +74,6 @@ options(tigris_use_cache = TRUE)
 # 2010 tracts for Colorado, equal-area CRS for area
 tracts10 <- tracts(state = "08", year = 2010, class = "sf") %>%
   st_make_valid() %>%
-  st_collection_extract("POLYGON") %>%
   st_transform(5070) %>%
   mutate(
     GEOID10 = sprintf("%011s", as.character(GEOID10))
@@ -138,7 +143,7 @@ dmr_monthly <- matched_dmr %>%
   filter(mon_code %in% mon_codes)
 
 # 1) Average within Facility–COMID–month to collapse duplicate outfalls
-#    (mean across outfalls; combine SDs conservatively by averaging SD field as you did)
+#    (mean across outfalls; combine SDs conservatively by averaging SD field)
 dmr_monthly_fac <- dmr_monthly %>%
   group_by(Facility, matched_COMID, mon_code) %>%
   summarise(
@@ -229,6 +234,18 @@ flow_map <- flow_map %>%
     .groups = "drop"
   ) %>%
   arrange(desc(as.numeric(Hydroseq)))
+
+# Sanity check: Hydroseq should decrease downstream
+check_hseq <- flow_map %>%
+  mutate(
+    Hydroseq_num   = as.numeric(Hydroseq),
+    DnHydroseq_num = as.numeric(DnHydroseq)
+  ) %>%
+  filter(!is.na(DnHydroseq_num))
+
+if (any(check_hseq$DnHydroseq_num >= check_hseq$Hydroseq_num)) {
+  warning("Some DnHydroseq have Hydroseq >= upstream segment; verify network ordering.")
+}
 
 # ------------------- CONTRIBUTORS (DMR-seeded) + MONTH-SPECIFIC HTML -------------------
 
@@ -374,7 +391,7 @@ flowlines$contributors_str <- flowlines$contributors_all_str
 # --- Load and Process Gage Flow Data (monthly) -------------------------------
 # Monthly gage stats (mean/low/high) for each USGS site
 monthly_flows <- read_csv(
-  "/Users/kylieboenischoakes/Library/CloudStorage/OneDrive-UCB-O365/General/Boenisch-Oakes, Kylie/Research/Chapter 4/CO_Seasonal_Flow_Summary_Nov2025.csv",
+  "/Users/kylieboenischoakes/Library/CloudStorage/OneDrive-UCB-O365/General/Boenisch-Oakes, Kylie/Research/Chapter 4/CO_Seasonal_Flow_Summary_Feb2026.csv",
   show_col_types = FALSE
 )
 
@@ -383,13 +400,22 @@ gage_monthlies <- monthly_flows %>%
   select(
     site_no,
     starts_with("mean_cfs_"),
-    starts_with("low_cfs_"),
-    starts_with("high_cfs_"),
+    starts_with("sd_cfs_"),
     start_year, end_year, n_obs
   ) %>%
-  rename_with(~ gsub("mean_cfs_", "Qgage_",      .x), starts_with("mean_cfs_")) %>%
-  rename_with(~ gsub("low_cfs_",  "Qgage_low_",  .x), starts_with("low_cfs_")) %>%
-  rename_with(~ gsub("high_cfs_", "Qgage_high_", .x), starts_with("high_cfs_"))
+  # rename means and sds
+  rename_with(~ gsub("mean_cfs_", "Qgage_",    .x), starts_with("mean_cfs_")) %>%
+  rename_with(~ gsub("sd_cfs_",   "Qgage_sd_", .x), starts_with("sd_cfs_"))
+
+# Now build Qgage_var_* 
+for (mm in mon_codes) {
+  sd_name  <- paste0("Qgage_sd_",  mm)
+  var_name <- paste0("Qgage_var_", mm)
+  if (sd_name %in% names(gage_monthlies)) {
+    gage_monthlies[[var_name]] <- gage_monthlies[[sd_name]]^2
+  }
+}
+
 
 # Gage-to-COMID spatial mapping (done previously, saved as gages_sf GPKG)
 gages_sf <- st_read(
@@ -443,12 +469,13 @@ flow_order <- flow_order %>%
 
 # Blank out Qgage_* where low_flow is TRUE
 for (mm in mon_codes) {
-  mcol <- paste0("Qgage_", mm)
-  lcol <- paste0("Qgage_low_", mm)
-  hcol <- paste0("Qgage_high_", mm)
-  flow_order[[mcol]] <- ifelse(flow_order$low_flow, NA_real_, flow_order[[mcol]])
-  flow_order[[lcol]] <- ifelse(flow_order$low_flow, NA_real_, flow_order[[lcol]])
-  flow_order[[hcol]] <- ifelse(flow_order$low_flow, NA_real_, flow_order[[hcol]])
+  mcol  <- paste0("Qgage_",      mm)
+  sdcol <- paste0("Qgage_sd_",   mm)
+  vcol  <- paste0("Qgage_var_",  mm)
+  
+  if (mcol  %in% names(flow_order)) flow_order[[mcol]]  <- ifelse(flow_order$low_flow, NA_real_, flow_order[[mcol]])
+  if (sdcol %in% names(flow_order)) flow_order[[sdcol]] <- ifelse(flow_order$low_flow, NA_real_, flow_order[[sdcol]])
+  if (vcol  %in% names(flow_order)) flow_order[[vcol]]  <- ifelse(flow_order$low_flow, NA_real_, flow_order[[vcol]])
 }
 flow_order <- flow_order %>% select(-low_flow)
 
@@ -479,13 +506,13 @@ dn_index <- match(flow_order$DnHydroseq, flow_order$Hydroseq)
 # Initialize propagation columns
 flow_order$gage_used <- flow_order$site_no
 for (mm in mon_codes) {
-  mcol <- paste0("Qgage_", mm)
-  lcol <- paste0("Qgage_low_", mm)
-  hcol <- paste0("Qgage_high_", mm)
+  mcol <- paste0("Qgage_",     mm)
+  vcol <- paste0("Qgage_var_", mm)
+  
   flow_order[[paste0(mcol, "_prop")]] <- as.numeric(flow_order[[mcol]])
-  flow_order[[paste0(lcol, "_prop")]] <- as.numeric(flow_order[[lcol]])
-  flow_order[[paste0(hcol, "_prop")]] <- as.numeric(flow_order[[hcol]])
+  flow_order[[paste0(vcol, "_prop")]] <- as.numeric(flow_order[[vcol]])
 }
+
 
 # Mark confluences: any Hydroseq that appears as DnHydroseq more than once
 flow_order$is_confluence <- flow_order$Hydroseq %in% flow_order$DnHydroseq[duplicated(flow_order$DnHydroseq)]
@@ -525,15 +552,13 @@ while (length(queue) > 0) {
     next
   }
   
-  # Copy monthly mean/low/high from i → j
+  # Copy monthly mean + variance from i → j
   for (mm in mon_codes) {
-    mcol <- paste0("Qgage_", mm)
-    lcol <- paste0("Qgage_low_", mm)
-    hcol <- paste0("Qgage_high_", mm)
+    mcol <- paste0("Qgage_",     mm)
+    vcol <- paste0("Qgage_var_", mm)
     
     flow_order[[paste0(mcol, "_prop")]][j] <- flow_order[[paste0(mcol, "_prop")]][i]
-    flow_order[[paste0(lcol, "_prop")]][j] <- flow_order[[paste0(lcol, "_prop")]][i]
-    flow_order[[paste0(hcol, "_prop")]][j] <- flow_order[[paste0(hcol, "_prop")]][i]
+    flow_order[[paste0(vcol, "_prop")]][j] <- flow_order[[paste0(vcol, "_prop")]][i]
   }
   
   # Inherit gage provenance
@@ -554,13 +579,12 @@ confluence_hseqs <- flow_order %>% filter(is_confluence) %>% pull(Hydroseq)
 for (hseq in confluence_hseqs) {
   upstream_idxs <- which(flow_order$DnHydroseq == hseq & !is.na(flow_order$gage_used))
   if (length(upstream_idxs) >= 2) {
-    # Sum mean/low/high over upstream branches for each month
+    # Sum mean/variance over upstream branches for each month
     summed_means <- sapply(mon_codes, function(mm)
-      sum(flow_order[[paste0("Qgage_", mm, "_prop")]][upstream_idxs], na.rm = TRUE))
-    summed_lows  <- sapply(mon_codes, function(mm)
-      sum(flow_order[[paste0("Qgage_low_", mm, "_prop")]][upstream_idxs], na.rm = TRUE))
-    summed_highs <- sapply(mon_codes, function(mm)
-      sum(flow_order[[paste0("Qgage_high_", mm, "_prop")]][upstream_idxs], na.rm = TRUE))
+      sum(flow_order[[paste0("Qgage_",     mm, "_prop")]][upstream_idxs], na.rm = TRUE))
+    
+    summed_vars  <- sapply(mon_codes, function(mm)
+      sum(flow_order[[paste0("Qgage_var_", mm, "_prop")]][upstream_idxs], na.rm = TRUE))
     
     # Store IDs of all upstream gages used in the combined branch
     combined_gages <- paste(flow_order$gage_used[upstream_idxs], collapse = "+")
@@ -573,10 +597,10 @@ for (hseq in confluence_hseqs) {
       
       for (k in seq_along(mon_codes)) {
         mm <- mon_codes[k]
-        flow_order[[paste0("Qgage_", mm, "_prop")]][idx]      <- summed_means[k]
-        flow_order[[paste0("Qgage_low_", mm, "_prop")]][idx]  <- summed_lows[k]
-        flow_order[[paste0("Qgage_high_", mm, "_prop")]][idx] <- summed_highs[k]
+        flow_order[[paste0("Qgage_",     mm, "_prop")]][idx] <- summed_means[k]
+        flow_order[[paste0("Qgage_var_", mm, "_prop")]][idx] <- summed_vars[k]
       }
+      
       flow_order$gage_used[idx]  <- combined_gages
       flow_order$gage_hseq[idx]  <- NA_character_  # multiple gages → no single donor
       
@@ -584,6 +608,17 @@ for (hseq in confluence_hseqs) {
       if (is.na(current_hseq)) break
     }
   }
+}
+
+# Derive low/high bands from propagated mean + variance (mean ± 1 SD)
+for (mm in mon_codes) {
+  mcol  <- paste0("Qgage_",     mm, "_prop")
+  vcol  <- paste0("Qgage_var_", mm, "_prop")
+  
+  sd_vec <- sqrt(pmax(flow_order[[vcol]], 0))
+  
+  flow_order[[paste0("Qgage_low_",  mm, "_prop")]]  <- pmax(flow_order[[mcol]] - sd_vec, 0)
+  flow_order[[paste0("Qgage_high_", mm, "_prop")]]  <- flow_order[[mcol]] + sd_vec
 }
 
 # Finalize columns:
@@ -880,7 +915,8 @@ ui <- navbarPage(
               choices  = c("Gage-based", "NHDPlus-based"),
               selected = "Gage-based",
               inline   = FALSE
-            )),
+            )
+          ),
           
           selectInput(
             "cejst_month", "Month (flow conditions)",
@@ -895,8 +931,13 @@ ui <- navbarPage(
             selected = "All"
           ),
           
+          ## <-- Download block moved into sidebar here
           tags$hr(),
+          h4("Download"),
+          helpText("Export tract-level data used in the current equity plot."),
+          downloadButton("download_cejst_data", "Download equity CSV"),
           
+          tags$hr(),
           h4("Grouping variable (x-axis bins)"),
           helpText(
             "Choose a CEJST numeric indicator (binned) or Rurality (categorical).",
@@ -923,8 +964,8 @@ ui <- navbarPage(
               max   = 6,
               value = 4,
               step  = 1,
-              round = TRUE,    # only whole-number values
-              ticks = FALSE    # <-- hide tick marks & their labels
+              round = TRUE,
+              ticks = FALSE
             )
           )
         ),
@@ -972,9 +1013,11 @@ ui <- navbarPage(
           ),
           helpText("Tract-level collapses many segments into one value per tract per month."),
           
-          tags$hr()
+          tags$hr(),
           
-
+          h4("Download"),
+          helpText("Export the data used to draw the seasonality plot."),
+          downloadButton("download_season_data", "Download seasonality CSV")
         ),
         
         column(
@@ -1133,8 +1176,9 @@ ui <- navbarPage(
           tags$ul(
             tags$li(
               "USGS daily streamflow records (post–2001) are aggregated to ",
-              "monthly means, with variability stored as standard deviation ",
-              "and 10th/90th percentile bands."
+              "monthly means, with variability summarized using the interannual ",
+              "standard deviation and corresponding mean ± 1 SD bands (low/high) ",
+              "for each calendar month."
             ),
             tags$li(
               "Each gage is mapped to its closest NHDPlus flowline (COMID); ",
@@ -1180,7 +1224,7 @@ server <- function(input, output, session) {
   
   # ---- GAGES (markers; monthly stats) ---------------------------------------
   usgs_gages <- readr::read_csv(
-    "/Users/kylieboenischoakes/Library/CloudStorage/OneDrive-UCB-O365/General/Boenisch-Oakes, Kylie/Research/Chapter 4/CO_Seasonal_Flow_Summary_Nov2025.csv",
+    "/Users/kylieboenischoakes/Library/CloudStorage/OneDrive-UCB-O365/General/Boenisch-Oakes, Kylie/Research/Chapter 4/CO_Seasonal_Flow_Summary_Feb2026.csv",
     show_col_types = FALSE
   )
   
@@ -1410,7 +1454,7 @@ server <- function(input, output, session) {
      </div>
      <div>
        <span style='display:inline-block; width:10px; height:10px;
-                    border-radius:50%; background:red; margin-right:6px;'></span>
+                    border-radius:50%; background:brown; margin-right:6px;'></span>
        Wastewater treatment plant (WWTP)
      </div>
      <div>
@@ -1613,7 +1657,7 @@ server <- function(input, output, session) {
     # 2) Ranked months by median
     top_n <- 4
     bot_n <- 4
-    cat("Highest months by median %WW (ever-impacted units):\n")
+    cat("Highest months by median %WW :\n")
     print(utils::head(s$month_meds, top_n), row.names = FALSE)
     cat("\nLowest months by median %WW:\n")
     print(utils::tail(s$month_meds, bot_n), row.names = FALSE)
@@ -1694,9 +1738,9 @@ server <- function(input, output, session) {
       
       labs(
         x = "Month",
-        y = paste0("Median %WW (ever-impacted ", unit_lab, "; zeros retained)"),
+        y = paste0("Median %WW ", unit_lab, "; zeros retained)"),
         title = paste0("Seasonality of wastewater influence (", src_lab, " denominator)"),
-        subtitle = paste0("Shaded band: IQR (25–75%) across ever-impacted ", unit_lab)
+        subtitle = paste0("Shaded band: IQR (25–75%) ", unit_lab)
       ) +
       theme_app() +
       theme(
@@ -1731,6 +1775,29 @@ server <- function(input, output, session) {
                 peak_med$med_pct, peak_med$lo_iqr, peak_med$hi_iqr))
    
   })
+  
+  # ---- Download: Seasonality data -----------------
+  output$download_season_data <- downloadHandler(
+    filename = function() {
+      paste0("ReSourceTracker_seasonality_", Sys.Date(), ".csv")
+    },
+    content = function(file) {
+      df <- season_monthly()
+      req(df)
+      
+      # Add context columns (denominator, rurality filter, unit type)
+      df_out <- df %>%
+        mutate(
+          denominator_source = input$season_src %||% "Gage-based",
+          rurality_filter    = input$season_rurality %||% "All",
+          unit_type          = if (isTRUE(input$season_use_tracts)) "tract" else "segment"
+        ) %>%
+        # move context columns to front
+        select(denominator_source, rurality_filter, unit_type, everything())
+      
+      readr::write_csv(df_out, file)
+    }
+  )
   
   # ================= CEJST & EQUITY TAB LOGIC =================
   
@@ -1988,20 +2055,16 @@ server <- function(input, output, session) {
             hi = max(var_value, na.rm = TRUE),
             .groups = "drop"
           ) %>%
-          dplyr::arrange(.bin_id) %>%
-          dplyr::mutate(
-            label = paste0("[", round(lo, 3), ", ", round(hi, 3), "]"),
-            label = dplyr::if_else(.bin_id == 1, paste0(label, " (lowest)"), label),
-            label = dplyr::if_else(.bin_id == dplyr::n(), paste0(label, " (highest)"), label)
-          )
+          dplyr::arrange(.bin_id)
         
-        # If we really have k distinct labels, k is feasible
-        if (length(unique(lab_tbl$label)) == k) {
+        # Key based on numeric range only; rounding to avoid floating slop
+        key <- paste0(round(lab_tbl$lo, 6), "_", round(lab_tbl$hi, 6))
+        
+        if (dplyr::n_distinct(key) == k) {
           return(k)
         }
       }
       
-      # Fall back to 1; we'll clamp to at least 2 below
       1L
     }
     
@@ -2064,12 +2127,13 @@ server <- function(input, output, session) {
           size = 4.2,
           fontface = "bold"
         ) +
-        scale_fill_viridis_d(option = "C", end = 0.9) +
-        scale_y_continuous(
-          limits = c(0, 1.1),
-          labels = scales::percent_format(accuracy = 1),
-          expand = expansion(mult = c(0, 0.02))
-        ) +
+        {
+          if (identical(var, "rurality")) {
+            scale_fill_manual(values = rurality_colors, drop = FALSE)
+          } else {
+            scale_fill_viridis_d(option = "C", end = 0.9)
+          }
+        } +
         labs(
           x = if (identical(var, "rurality")) "Rurality category" else paste0("Bins of ", var),
           y = "Share of tracts with any wastewater-impacted segment",
@@ -2112,6 +2176,13 @@ server <- function(input, output, session) {
           size = 4.2,
           fontface = "bold"
         ) +
+        {
+          if (identical(var, "rurality")) {
+            scale_fill_manual(values = rurality_colors, drop = FALSE)
+          } else {
+            scale_fill_viridis_d(option = "C", end = 0.9)
+          }
+        } +
         coord_cartesian(ylim = c(0, ymax * 1.12)) +
         labs(
           x = if (identical(var, "rurality")) "Rurality category" else paste0("Bins of ", var),
@@ -2263,7 +2334,43 @@ server <- function(input, output, session) {
       cat("  Severity uses %WW for the chosen denominator and is conditional on %WW > 0 (impacted segments only).\n")
     }
   })
-  
+  # ---- Download: Equity data (tract-level values + bins) --------------------
+  output$download_cejst_data <- downloadHandler(
+    filename = function() {
+      paste0("ReSourceTracker_equity_", Sys.Date(), ".csv")
+    },
+    content = function(file) {
+      df <- cejst_binned()
+      req(df)
+      
+      mode_now    <- input$cejst_mode %||% "Prevalence"
+      denom_now   <- if (identical(mode_now, "Severity")) (input$cejst_src %||% "Gage-based") else NA_character_
+      month_code  <- input$cejst_month
+      month_label <- month_labels[month_code]
+      rural_filt  <- input$rurality %||% "All"
+      var_name    <- input$cejst_var_box %||% NA_character_
+      
+      df_out <- df %>%
+        mutate(
+          analysis_mode      = mode_now,        # "Prevalence" or "Severity"
+          denominator_source = denom_now,       # only meaningful for Severity
+          month_code         = month_code,
+          month_label        = unname(month_label),
+          cejst_variable     = var_name,        # e.g., "rurality" or a CEJST metric
+          rurality_filter    = rural_filt
+        ) %>%
+        # put metadata columns first
+        select(
+          analysis_mode, denominator_source,
+          month_code, month_label,
+          cejst_variable, rurality_filter,
+          GEOID, var_bin, metric_value,
+          everything()
+        )
+      
+      readr::write_csv(df_out, file)
+    }
+  )
 }
 
 # --- Launch App -------------------------------------------------------------
