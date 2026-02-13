@@ -1,7 +1,3 @@
-
-# --- Environment Setup -------------------------------------------------------
-rm(list = ls())
-
 # --- Libraries ---------------------------------------------------------------
 library(tidyverse)
 library(readxl)
@@ -10,6 +6,19 @@ library(sf)
 library(shiny)
 library(tigris)
 library(viridisLite)
+
+# --- Relative Paths -------------------- -------------------------------------
+data_dir <- "data-raw"
+
+paths <- list(
+  dwtp          = file.path(data_dir, "filtereddwtpCOFinal.csv"),
+  cejst         = file.path(data_dir, "ColoradoCEJSTData.xlsx"),
+  matched_dmr   = file.path(data_dir, "matchedDMRwwtpupdated6.csv"),
+  wwtp          = file.path(data_dir, "PermittedPOTW.xlsx"),
+  flowlines     = file.path(data_dir, "Flowlines_Colorado_Filtered.gpkg"),
+  monthly_flows = file.path(data_dir, "CO_Seasonal_Flow_Summary_Feb2026.csv"),
+  gages_sf      = file.path(data_dir, "processed_gages_sf_combinedV4.gpkg")
+)
 
 # --- Constants ---------------------------------------------------------------
 mon_codes    <- sprintf("%02d", 1:12)          # "01"–"12"
@@ -40,9 +49,7 @@ rurality_colors <- c(
 # --- Load Datasets -----------------------------------------------------------
 
 # Drinking water treatment plants
-geocoded_dwtp <- read.csv(
-  '/Users/kylieboenischoakes/Library/CloudStorage/OneDrive-UCB-O365/General/Boenisch-Oakes, Kylie/Research/Chapter 4/filtereddwtpCOFinal.csv'
-) %>%
+geocoded_dwtp <- read.csv(paths$dwtp) %>%
   rename(
     `PWS Name`          = PWS.Name,
     `Population Served` = Population.Served,
@@ -50,9 +57,7 @@ geocoded_dwtp <- read.csv(
   )
 
 # CEJST data
-cejst <- read_excel(
-  '/Users/kylieboenischoakes/Library/CloudStorage/OneDrive-UCB-O365/General/Boenisch-Oakes, Kylie/Research/Chapter 4/ColoradoCEJSTData.xlsx'
-) %>%
+cejst <- read_excel(paths$cejst) %>%
   rename(
     GEOID          = `Census tract 2010 ID`,
     wastewater_pct = `Wastewater discharge (percentile)`,
@@ -130,7 +135,7 @@ tracts_sf <- tracts10 %>%
 # ------------------------- DMR (WW) mean ± SD (monthly) ----------------------
 # DMR monthly flows matched to NHDPlus COMIDs
 matched_dmr <- read_csv(
-  "/Users/kylieboenischoakes/Library/CloudStorage/OneDrive-UCB-O365/General/Boenisch-Oakes, Kylie/Research/Chapter 4/matchedDMRwwtpupdated6.csv",
+  paths$matched_dmr,
   col_types = cols(.default = col_guess(), geometry = col_skip(), `...1` = col_skip()),
   show_col_types = FALSE
 )
@@ -153,7 +158,7 @@ dmr_monthly_fac <- dmr_monthly %>%
   )
 
 # 2) Sum across facilities per COMID-month
-#    IMPORTANT: carry variance (sd^2) so we can accumulate uncertainty downstream correctly
+# carry variance (sd^2) to accumulate uncertainty downstream
 dmr_monthly_comid <- dmr_monthly_fac %>%
   mutate(var_dmr_cfs_fac = sd_dmr_cfs_fac^2) %>%
   group_by(matched_COMID, mon_code) %>%
@@ -163,7 +168,7 @@ dmr_monthly_comid <- dmr_monthly_fac %>%
     .groups = "drop"
   )
 
-# Wide format: keep mean + variance (NOT low/high yet)
+# Wide format: keep mean + variance 
 dmr_monthly_wide <- dmr_monthly_comid %>%
   pivot_wider(
     names_from  = mon_code,
@@ -172,9 +177,7 @@ dmr_monthly_wide <- dmr_monthly_comid %>%
   )
 
 # --- WWTP design data (for popups, markers) ----------------------------------
-wwtp_df <- read_excel(
-  '/Users/kylieboenischoakes/Library/CloudStorage/OneDrive-UCB-O365/General/Boenisch-Oakes, Kylie/Research/Chapter 4/PermittedPOTW.xlsx'
-) %>%
+wwtp_df <- read_excel(paths$wwtp) %>%
   filter(!is.na(LATITUDE83), !is.na(LONGITUDE83)) %>%
   rename(
     Facility   = FACILITY_NAME,
@@ -184,9 +187,7 @@ wwtp_df <- read_excel(
   )
 
 # Flowlines
-flowlines <- st_read(
-  "/Users/kylieboenischoakes/Library/CloudStorage/OneDrive-UCB-O365/General/Boenisch-Oakes, Kylie/Research/Chapter 4/Flowlines_Colorado_Filtered.gpkg"
-)
+flowlines <- st_read(paths$flowlines)
 
 # --- WWTP to Flowline Mapping ------------------------------------------------
 wwtp_pts <- st_as_sf(wwtp_df, coords = c("Longitude", "Latitude"), crs = 4326)
@@ -235,7 +236,7 @@ flow_map <- flow_map %>%
   ) %>%
   arrange(desc(as.numeric(Hydroseq)))
 
-# Sanity check: Hydroseq should decrease downstream
+# Check: Hydroseq should decrease downstream
 check_hseq <- flow_map %>%
   mutate(
     Hydroseq_num   = as.numeric(Hydroseq),
@@ -389,9 +390,9 @@ if (!"contributors_str" %in% names(flowlines)) flowlines$contributors_str <- ""
 flowlines$contributors_str <- flowlines$contributors_all_str
 
 # --- Load and Process Gage Flow Data (monthly) -------------------------------
-# Monthly gage stats (mean/low/high) for each USGS site
+# Monthly gage stats for each USGS site
 monthly_flows <- read_csv(
-  "/Users/kylieboenischoakes/Library/CloudStorage/OneDrive-UCB-O365/General/Boenisch-Oakes, Kylie/Research/Chapter 4/CO_Seasonal_Flow_Summary_Feb2026.csv",
+  paths$monthly_flows,
   show_col_types = FALSE
 )
 
@@ -407,7 +408,7 @@ gage_monthlies <- monthly_flows %>%
   rename_with(~ gsub("mean_cfs_", "Qgage_",    .x), starts_with("mean_cfs_")) %>%
   rename_with(~ gsub("sd_cfs_",   "Qgage_sd_", .x), starts_with("sd_cfs_"))
 
-# Now build Qgage_var_* 
+# Build Qgage_var_* 
 for (mm in mon_codes) {
   sd_name  <- paste0("Qgage_sd_",  mm)
   var_name <- paste0("Qgage_var_", mm)
@@ -417,9 +418,9 @@ for (mm in mon_codes) {
 }
 
 
-# Gage-to-COMID spatial mapping (done previously, saved as gages_sf GPKG)
+# Load gage-to-COMID spatial mapping
 gages_sf <- st_read(
-  "/Users/kylieboenischoakes/Library/CloudStorage/OneDrive-UCB-O365/General/Boenisch-Oakes, Kylie/Research/Chapter 4/processed_gages_sf_combinedV4.gpkg",
+  paths$gages_sf,
   layer = "gages_sf"
 )
 
@@ -436,7 +437,7 @@ gages_joined <- gages_sf %>%
   select(site_no, best_COMID) %>%
   left_join(gage_monthlies, by = "site_no")
 
-# Deduplicate: pick 1 best gage per COMID (prioritize longer and more recent records)
+# De-duplicate: pick 1 best gage per COMID (prioritize longer and more recent records)
 gages_per_comid <- gages_joined %>%
   group_by(best_COMID) %>%
   arrange(desc(n_obs), desc(end_year), .by_group = TRUE) %>%
@@ -1224,7 +1225,7 @@ server <- function(input, output, session) {
   
   # ---- GAGES (markers; monthly stats) ---------------------------------------
   usgs_gages <- readr::read_csv(
-    "/Users/kylieboenischoakes/Library/CloudStorage/OneDrive-UCB-O365/General/Boenisch-Oakes, Kylie/Research/Chapter 4/CO_Seasonal_Flow_Summary_Feb2026.csv",
+    paths$monthly_flows,
     show_col_types = FALSE
   )
   
