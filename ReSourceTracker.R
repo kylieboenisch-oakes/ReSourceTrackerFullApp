@@ -2219,7 +2219,7 @@ server <- function(input, output, session) {
     
     if (identical(input$cejst_mode, "Prevalence")) {
       
-      # Global chi-square test on contingency table
+      # ---------- PREVALENCE STATS ----------
       tab <- table(df$var_bin, df$metric_value)
       cat("Contingency table (bin x any_impacted 0/1):\n")
       print(tab)
@@ -2238,7 +2238,6 @@ server <- function(input, output, session) {
         cat("Could not compute chi-squared test.\n\n")
       }
       
-      # Pairwise proportion tests (BH adjusted)
       prev_sum <- df %>%
         dplyr::group_by(var_bin) %>%
         dplyr::summarise(
@@ -2286,12 +2285,12 @@ server <- function(input, output, session) {
       
       cat("\nNotes:\n")
       cat("  Prevalence is tract-level: 1 if ANY intersecting segment has WW flow > 0, else 0.\n")
-      cat("  Plot shows % of tracts impacted per bin with 95% Wilson CI.\n")
+      cat("  Plot shows % of tracts impacted per bin.\n")
       cat("  Denominator selection does not affect prevalence (it only affects severity).\n")
       
     } else {
       
-      # Severity: Kruskal-Wallis + pairwise Wilcoxon
+      # ---------- SEVERITY STATS ----------
       kw <- try(stats::kruskal.test(metric_value ~ var_bin, data = df), silent = TRUE)
       if (inherits(kw, "try-error")) {
         cat("Could not compute Kruskal–Wallis test.\n")
@@ -2313,7 +2312,7 @@ server <- function(input, output, session) {
           silent = TRUE
         )
         if (!inherits(pw, "try-error")) {
-          pmat    <- pw$p.value
+          pmat     <- pw$p.value
           fmt_pmat <- pmat
           if (!is.null(pmat)) {
             fmt_pmat[] <- ifelse(
@@ -2332,8 +2331,55 @@ server <- function(input, output, session) {
       
       cat("\nNotes:\n")
       cat("  Severity uses %WW for the chosen denominator and is conditional on %WW > 0 (impacted segments only).\n")
+      
+      # ---------- NEW: flow-by-rurality summary (proof of “big rivers”) ----------
+      # Only do this when x-axis is rurality; otherwise it just adds noise.
+      if (identical(input$cejst_var_box, "rurality")) {
+        m   <- input$cejst_month
+        src <- input$cejst_src %||% "Gage-based"
+        
+        ww_col <- paste0("WW_cum_mean_", m)
+        q_col  <- if (identical(src, "Gage-based")) {
+          paste0("QE_", m, "_final")
+        } else {
+          paste0("QE_", m, "_nhd")
+        }
+        
+        # Use the global fl_cejst table (flowlines + tracts + rurality)
+        dat_flow <- fl_cejst %>%
+          dplyr::filter(!is.na(GEOID), !is.na(rurality)) %>%
+          dplyr::mutate(
+            ww       = .data[[ww_col]],
+            flow_cfs = .data[[q_col]],
+            impacted = is.finite(ww) & ww > 0
+          ) %>%
+          dplyr::filter(impacted, is.finite(flow_cfs))
+        
+        if (nrow(dat_flow) >= 1) {
+          flow_summary <- dat_flow %>%
+            dplyr::group_by(rurality) %>%
+            dplyr::summarise(
+              n_segments   = dplyr::n(),
+              med_flow_cfs = stats::median(flow_cfs, na.rm = TRUE),
+              iqr_low_cfs  = stats::quantile(flow_cfs, 0.25, na.rm = TRUE),
+              iqr_high_cfs = stats::quantile(flow_cfs, 0.75, na.rm = TRUE),
+              .groups = "drop"
+            ) %>%
+            dplyr::arrange(dplyr::desc(med_flow_cfs))
+          
+          cat("\nDenominator streamflow by rurality (impacted segments only):\n")
+          print(flow_summary, row.names = FALSE)
+          cat(
+            "\nFlows are in cfs for", month_labels[m],
+            "and use the", src, "denominator.\n"
+          )
+        } else {
+          cat("\nNo impacted segments with finite flow for this month / filter.\n")
+        }
+      }
     }
   })
+  
   # ---- Download: Equity data (tract-level values + bins) --------------------
   output$download_cejst_data <- downloadHandler(
     filename = function() {
