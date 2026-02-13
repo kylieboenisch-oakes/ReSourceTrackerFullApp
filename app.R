@@ -20,6 +20,31 @@ paths <- list(
   gages_sf      = file.path(data_dir, "processed_gages_sf_combinedV4.gpkg")
 )
 
+# ---- Required file checks ---------------------------------------------------
+check_required_file <- function(path, label, url = NULL) {
+  if (!file.exists(path)) {
+    msg <- paste0(
+      "Missing required data file: ", label, "\n",
+      "Expected at:\n  ", normalizePath(path, winslash = "/", mustWork = FALSE), "\n\n"
+    )
+    if (!is.null(url)) {
+      msg <- paste0(
+        msg,
+        "Download it from:\n  ", url, "\n\n",
+        "Save it at the path above and then rerun the app.\n"
+      )
+    }
+    stop(msg, call. = FALSE)
+  }
+}
+
+# Flowlines geopackage: too large for git, provided via GitHub release
+check_required_file(
+  paths$flowlines,
+  "Flowlines_Colorado_Filtered.gpkg",
+  "https://github.com/sheldonmasters/Masters-Research-Group/releases/tag/v0.1.0"
+)
+
 # --- Constants ---------------------------------------------------------------
 mon_codes    <- sprintf("%02d", 1:12)          # "01"–"12"
 month_labels <- setNames(month.name, mon_codes)  # names "01".."12" → "January"...
