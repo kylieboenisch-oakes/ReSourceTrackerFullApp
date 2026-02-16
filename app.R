@@ -45,6 +45,7 @@ check_required_file(
   "Flowlines_Colorado_Filtered.gpkg",
   "https://github.com/sheldonmasters/Masters-Research-Group/releases/tag/v0.1.0"
 )
+
 # --- Constants ---------------------------------------------------------------
 mon_codes    <- sprintf("%02d", 1:12)          # "01"–"12"
 month_labels <- setNames(month.name, mon_codes)  # names "01".."12" → "January"...
@@ -109,36 +110,18 @@ tracts10 <- tracts(state = "08", year = 2010, class = "sf") %>%
     GEOID10 = sprintf("%011s", as.character(GEOID10))
   )
 
-# UR10 CSV: 2010 urban/rural population counts by tract (table P002)
-ur10_raw <- readr::read_csv(paths$ur10, show_col_types = FALSE)
-
-# Minimal table: GEOID + total, urban, rural counts
-ur10 <- ur10_raw %>%
-  transmute(
-    GEOID10 = sprintf("%011s", as.character(GEOID)),  
-    total   = as.numeric(P002001),
-    urban   = as.numeric(P002002),
-    rural   = as.numeric(P002005)
-  )
-
-# Compute urban share and rurality label (Census-based, majority rule)
-ur10_rurality <- ur10 %>%
+# UR10 rurality table from precomputed CSV
+ur10 <- readr::read_csv(paths$ur10, show_col_types = FALSE) %>%
   mutate(
-    urban_share = if_else(total > 0 & is.finite(urban),
-                          urban / total,
-                          NA_real_),
-    rurality = case_when(
-      is.na(urban_share)          ~ NA_character_,
-      urban_share >= 0.5          ~ "Urban",
-      urban_share <  0.5          ~ "Rural"
-    )
+    GEOID10  = sprintf("%011s", as.character(GEOID)),
+    rurality = as.character(rurality)
   ) %>%
-  select(GEOID10, rurality, urban_share)
+  select(GEOID10, rurality)
 
-# Attach Census rurality back to CEJST tract table
+# Attach Census-based rurality back to CEJST table
 cejst <- cejst %>%
   mutate(GEOID10 = sprintf("%011s", as.character(GEOID))) %>%
-  left_join(ur10_rurality, by = "GEOID10") %>%
+  left_join(ur10, by = "GEOID10") %>%
   select(-GEOID10)
 
 # 2010 tracts + CEJST (including rurality), in WGS84 for the app
@@ -947,7 +930,7 @@ ui <- navbarPage(
           selectInput(
             "rurality",
             "Rurality category",
-            choices  = c("All", "Urban", "Suburban", "Rural"),
+            choices  = c("All", "Urban", "Rural"),
             selected = "All"
           ),
           
@@ -1022,7 +1005,7 @@ ui <- navbarPage(
           selectInput(
             "season_rurality",
             "Rurality category",
-            choices  = c("All", "Urban", "Suburban", "Rural"),
+            choices  = c("All", "Urban", "Rural"),
             selected = "All"
           ),
           
@@ -1944,7 +1927,7 @@ server <- function(input, output, session) {
         dplyr::select(GEOID, metric_value, rurality) %>%
         dplyr::filter(is.finite(metric_value), !is.na(rurality))
       
-      df$var_bin <- factor(df$rurality, levels = c("Urban", "Suburban", "Rural"))
+      df$var_bin <- factor(df$rurality, levels = c("Urban", "Rural"))
       return(df)
     }
     

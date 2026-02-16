@@ -1,10 +1,4 @@
-library(tidyverse)
-library(readxl)
-library(leaflet)
-library(sf)
-library(shiny)
 library(tigris)
-library(viridisLite)
 library(tidycensus)
 
 
