@@ -812,7 +812,11 @@ ui <- navbarPage(
             "• Upstream WWTP contributors and gage info",
             tags$br(), tags$br(),
             "For equity analysis using Climate and Economic Justice Screening Tool (CEJST) indicators, use the 'Equity' tab."
-          )
+          ), 
+         
+          tags$hr(),
+          h4("Selected census tract"),
+          verbatimTextOutput("tract_info")
         ),
         
         column(
@@ -1223,8 +1227,10 @@ ui <- navbarPage(
 # --- SERVER ------------------------------------------------------------------
 server <- function(input, output, session) {
   
+  #helper
   `%||%` <- function(a, b) if (!is.null(a)) a else b
   
+  selected_tract_id <- reactiveVal(NULL)
   # ---- GAGES (markers; monthly stats) ---------------------------------------
   usgs_gages <- readr::read_csv(
     paths$monthly_flows,
@@ -1254,6 +1260,21 @@ server <- function(input, output, session) {
   })
   
   usgs_gages_sf <- sf::st_as_sf(usgs_gages, coords = c("dec_long_va", "dec_lat_va"), crs = 4326)
+  
+  #For looking at tract polygons
+  observeEvent(input$map_shape_click, {
+    click <- input$map_shape_click
+    if (is.null(click)) return()
+    if (!identical(click$group, "Census tracts")) return()
+    
+    gid <- click$id
+    if (is.null(gid)) return()
+    
+    # make sure it exists
+    if (!gid %in% tracts_sf$GEOID) return()
+    
+    selected_tract_id(gid)
+  })
   
   # Ensure contributors_str exists
   if (!"contributors_str" %in% names(flowlines)) flowlines$contributors_str <- ""
@@ -1330,6 +1351,31 @@ server <- function(input, output, session) {
     leaflet::leaflet(options = leaflet::leafletOptions(preferCanvas = TRUE)) %>%
       leaflet::addProviderTiles(leaflet::providers$CartoDB.Positron, group = "Base") %>%
       
+      ## --- adding census tract polygons --------------------------------------
+    leaflet::addPolygons(
+      data      = tracts_sf,
+      group     = "Census tracts",
+      layerId   = ~GEOID,        # used for click lookup
+      weight    = 0.4,
+      color     = "#666666",
+      fillColor = "#CCCCCC",
+      fillOpacity = 0.15,
+      highlightOptions = leaflet::highlightOptions(
+        weight = 2,
+        color  = "#000000",
+        bringToFront = TRUE
+      ),
+      popup = ~paste0(
+        "<b>Census tract: </b>", GEOID, "<br>",
+        "<b>Rurality: </b>", rurality, "<br>",
+        "<b>Low income tract? </b>",
+        ifelse(low_income, "Yes", "No"), "<br>",
+        ifelse(!is.na(status),
+               paste0("<b>Status: </b>", status, "<br>"),
+               ""),
+        "<i>Click to see tract-level wastewater metrics in the left panel.</i>"
+      )
+    ) %>%
       leaflet::addCircleMarkers(
         data  = geocoded_dwtp,
         lng   = ~Longitude, lat = ~Latitude,
@@ -2398,26 +2444,117 @@ server <- function(input, output, session) {
       var_name    <- input$cejst_var_box %||% NA_character_
       
       df_out <- df %>%
-        mutate(
-          analysis_mode      = mode_now,        # "Prevalence" or "Severity"
-          denominator_source = denom_now,       # only meaningful for Severity
+        dplyr::mutate(
+          analysis_mode      = mode_now,
+          denominator_source = denom_now,
           month_code         = month_code,
           month_label        = unname(month_label),
-          cejst_variable     = var_name,        # e.g., "rurality" or a CEJST metric
+          cejst_variable     = var_name,
           rurality_filter    = rural_filt
         ) %>%
-        # put metadata columns first
-        select(
+        dplyr::select(
           analysis_mode, denominator_source,
           month_code, month_label,
           cejst_variable, rurality_filter,
           GEOID, var_bin, metric_value,
-          everything()
+          dplyr::everything()
         )
       
       readr::write_csv(df_out, file)
     }
   )
+  
+  # ---- Census tract info panel (Map tab) ------------------------------------
+  output$tract_info <- renderPrint({
+    gid <- selected_tract_id()
+    if (is.null(gid)) {
+      cat("Click a census tract polygon to see tract-level wastewater metrics here.\n")
+      return(invisible(NULL))
+    }
+    
+    # Get tract-level CEJST attributes (rurality, low_income, status, etc.)
+    tr_row <- tracts_sf[tracts_sf$GEOID == gid, ]
+    if (nrow(tr_row) == 0) {
+      cat("Selected tract not found in tract table.\n")
+      return(invisible(NULL))
+    }
+    
+    # Which month and denominator are currently selected in the MAP tab?
+    m   <- input$month %||% "06"
+    src <- input$src   %||% "Gage-based"
+    
+    pct_col <- if (identical(src, "Gage-based")) {
+      paste0("pct_mean_", m)
+    } else {
+      paste0("pct_mean_", m, "_nhd")
+    }
+    ww_col <- paste0("WW_cum_mean_", m)
+    
+    # All segments in this tract
+    seg <- fl_cejst %>%
+      dplyr::filter(GEOID == gid)
+    
+    if (!nrow(seg)) {
+      cat("No stream segments intersect this tract.\n")
+      return(invisible(NULL))
+    }
+    
+    if (!all(c(pct_col, ww_col) %in% names(seg))) {
+      cat("Missing wastewater columns for this month / denominator.\n")
+      return(invisible(NULL))
+    }
+    
+    seg <- seg %>%
+      dplyr::mutate(
+        pct = suppressWarnings(as.numeric(.data[[pct_col]])),
+        ww  = suppressWarnings(as.numeric(.data[[ww_col]])),
+        impacted = is.finite(ww) & ww > 0   # prevalence uses WW>0
+      )
+    
+    n_seg_total <- nrow(seg)
+    n_imp       <- sum(seg$impacted, na.rm = TRUE)
+    prevalence  <- n_imp > 0
+    
+    # Severity: use %WW among impacted segments (like in Equity tab)
+    seg_imp <- seg %>% dplyr::filter(impacted, is.finite(pct))
+    if (nrow(seg_imp) > 0) {
+      sev_med <- stats::median(seg_imp$pct, na.rm = TRUE)
+      sev_p90 <- stats::quantile(seg_imp$pct, 0.9, na.rm = TRUE)
+      sev_max <- max(seg_imp$pct, na.rm = TRUE)
+    } else {
+      sev_med <- NA_real_; sev_p90 <- NA_real(); sev_max <- NA_real()
+    }
+    
+    # Nice formatted output
+    cat("Census tract:", gid, "\n")
+    cat("Rurality:    ", tr_row$rurality[1] %||% "NA", "\n")
+    cat("Low income?: ", ifelse(isTRUE(tr_row$low_income[1]), "Yes",
+                                ifelse(isFALSE(tr_row$low_income[1]), "No", "NA")), "\n")
+    if (!is.na(tr_row$status[1]) && nzchar(tr_row$status[1])) {
+      cat("CEJST status:", tr_row$status[1], "\n")
+    }
+    
+    cat("\nMonth:        ", month_labels[m], "\n")
+    cat("Denominator:  ", ifelse(identical(src, "Gage-based"),
+                                 "Gage-based streamflow",
+                                 "NHDPlus-based streamflow"), "\n\n")
+    
+    cat("Segments intersecting tract: ", n_seg_total, "\n")
+    cat("Segments with WW>0 (impacted): ", n_imp, "\n")
+    cat("Prevalence this month: ",
+        ifelse(prevalence, "Impacted (at least one segment has WW>0)",
+               "Not impacted (no segments with WW>0)"),
+        "\n\n")
+    
+    if (nrow(seg_imp) == 0) {
+      cat("No impacted segments to compute severity (%WW) for this tract.\n")
+    } else {
+      cat("Severity among impacted segments (", nrow(seg_imp), " segments):\n", sep = "")
+      cat("  Median %WW: ", round(sev_med, 1), "%\n", sep = "")
+      cat("  90th pct %WW: ", round(sev_p90, 1), "%\n", sep = "")
+      cat("  Max %WW: ", round(sev_max, 1), "%\n", sep = "")
+    }
+  })
 }
 
 # --- Launch App -------------------------------------------------------------
