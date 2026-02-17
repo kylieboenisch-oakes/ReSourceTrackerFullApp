@@ -7,7 +7,7 @@ library(shiny)
 library(tigris)
 library(viridisLite)
 
-# --- Relative Paths -------------------- -------------------------------------
+# --- Relative Paths ----------------------------------------------------------
 data_dir <- "data-raw"
 
 paths <- list(
@@ -39,7 +39,7 @@ check_required_file <- function(path, label, url = NULL) {
   }
 }
 
-# Flowlines geopackage: too large for git, provided via GitHub release
+# Flowlines geopackage: too large to store on repo, provided via GitHub release
 check_required_file(
   paths$flowlines,
   "Flowlines_Colorado_Filtered.gpkg",
@@ -51,18 +51,18 @@ mon_codes    <- sprintf("%02d", 1:12)          # "01"–"12"
 month_labels <- setNames(month.name, mon_codes)  # names "01".."12" → "January"...
 month_colors <- setNames(
   c(
-    "#3B4F8F", # 01 Jan  - deep cool blue
-    "#4B6CB7", # 02 Feb  - cooler blue
-    "#3C9D82", # 03 Mar  - teal (early spring)
-    "#54B887", # 04 Apr  - fresh green
-    "#7BC96F", # 05 May  - brighter green
-    "#F4D35E", # 06 Jun  - soft yellow
-    "#F6B35E", # 07 Jul  - warm golden
-    "#F28E52", # 08 Aug  - orange
-    "#E76F51", # 09 Sep  - reddish orange
-    "#D95F5F", # 10 Oct  - warm red
-    "#A8558C", # 11 Nov  - magenta
-    "#6D4C9B"  # 12 Dec  - cool purple
+    "#3B4F8F", # 01 Jan  
+    "#4B6CB7", # 02 Feb  
+    "#3C9D82", # 03 Mar  
+    "#54B887", # 04 Apr  
+    "#7BC96F", # 05 May  
+    "#F4D35E", # 06 Jun  
+    "#F6B35E", # 07 Jul  
+    "#F28E52", # 08 Aug 
+    "#E76F51", # 09 Sep  
+    "#D95F5F", # 10 Oct  
+    "#A8558C", # 11 Nov  
+    "#6D4C9B"  # 12 Dec  
   ),
   mon_codes
 )
@@ -110,7 +110,7 @@ tracts10 <- tracts(state = "08", year = 2010, class = "sf") %>%
     GEOID10 = sprintf("%011s", as.character(GEOID10))
   )
 
-# UR10 rurality table from precomputed CSV
+# UR10 rurality table (precomputed)
 ur10 <- readr::read_csv(paths$ur10, show_col_types = FALSE) %>%
   mutate(
     GEOID10  = sprintf("%011s", as.character(GEOID)),
@@ -150,7 +150,7 @@ dmr_monthly <- matched_dmr %>%
   filter(mon_code %in% mon_codes)
 
 # 1) Average within Facility–COMID–month to collapse duplicate outfalls
-#    (mean across outfalls; combine SDs conservatively by averaging SD field)
+# (mean across outfalls; combine SDs conservatively by averaging SD field)
 dmr_monthly_fac <- dmr_monthly %>%
   group_by(Facility, matched_COMID, mon_code) %>%
   summarise(
@@ -259,7 +259,7 @@ comid_hseq <- flowlines %>%
   distinct()
 
 # Facility "source" discharge table from DMR:
-# Each facility enters the network at its matched_COMID's Hydroseq.
+# each facility enters the network at its matched_COMID's Hydroseq.
 facility_src <- dmr_monthly_fac %>%
   mutate(matched_COMID = as.character(matched_COMID)) %>%
   left_join(comid_hseq, by = c("matched_COMID" = "COMID")) %>%
@@ -365,7 +365,7 @@ for (mm in mon_codes) {
   }, FUN.VALUE = character(1))
 }
 
-# Optional: a simple comma-separated list of all upstream contributors
+# Create a simple comma-separated list of all upstream contributors
 flow_map$contributors_all_str <- vapply(flow_map$contributors, function(x) {
   paste(unique(na.omit(x)), collapse = ", ")
 }, FUN.VALUE = character(1))
@@ -463,7 +463,7 @@ flow_order <- flowlines %>%
   ) %>%
   arrange(as.numeric(Hydroseq))
 
-# Low-flow screen: ignore gages where all monthly flows are < 0.5 cfs
+# Low-flow screen: ignore gages where all monthly flows are less than 0.5 cfs
 flow_order <- flow_order %>%
   mutate(
     low_flow = if_all(all_of(paste0("Qgage_", mon_codes)), ~ . < 0.5), #changed to if_all on 1/28/26
@@ -540,7 +540,7 @@ while (length(queue) > 0) {
     next
   }
   
-  # If we've already assigned propagated flows to j, don't try again
+  # If propagated flows have already been assigned to j, don't try again
   if (visited[j]) next
   
   # Similarity check (modeled mean annual flow)
@@ -555,7 +555,7 @@ while (length(queue) > 0) {
     next
   }
   
-  # Copy monthly mean + variance from i → j
+  # Copy monthly mean + variance from i to j
   for (mm in mon_codes) {
     mcol <- paste0("Qgage_",     mm)
     vcol <- paste0("Qgage_var_", mm)
@@ -576,7 +576,7 @@ while (length(queue) > 0) {
 }
 
 # Confluence handling:
-# For Hydroseqs with ≥2 upstream branches that each carry gage info,
+# for Hydroseqs with ≥2 upstream branches that each carry gage info,
 # sum upstream flows to create a combined gage signal and propagate downstream.
 confluence_hseqs <- flow_order %>% filter(is_confluence) %>% pull(Hydroseq)
 for (hseq in confluence_hseqs) {
@@ -671,7 +671,7 @@ for (mm in mon_codes) {
 }
 
 # Gage-based %WW for each month:
-#   - pct_mean_mm: new WW-aware denominator (gage + added WW between gage & segment)
+#   - pct_mean_mm: WW-aware denominator (gage + added WW between gage & segment)
 #   - pct_mean_mm_base: legacy %WW = WW / QE_mm_final (no WW added)
 #   - pct_min_mm, pct_max_mm: bands using WW_low/WW_high and Q_high/Q_low
 for (mm in mon_codes) {
@@ -691,10 +691,10 @@ for (mm in mon_codes) {
   WW_seg <- flowlines[[ww_mean]]
   Q_seg  <- flowlines[[q_mean]]         # original denominator (no WW adjustment)
   
-  # --- BASELINE: old %WW using Q_seg only -----------------------------------
+  # --- BASELINE:  %WW using Q_seg only ---------------------------------------
   flowlines[[pct_mean_base_col]] <- compute_pct(WW_seg, Q_seg)
   
-  # --- NEW: WW-aware denominators (mean + bands) -----------------------------
+  # --- WW-aware denominators (mean + bands) ----------------------------------
   g_hseq <- flowlines$gage_hseq
   idx_g  <- match(g_hseq, flowlines$Hydroseq)
   valid_g <- !is.na(idx_g)
@@ -713,7 +713,7 @@ for (mm in mon_codes) {
   WW_gage_low[valid_g]  <- flowlines[[ww_low ]][idx_g[valid_g]]
   WW_gage_high[valid_g] <- flowlines[[ww_high]][idx_g[valid_g]]
   
-  # incremental WW between donor gage and segment (mean/low/high), floored at 0
+  # Incremental WW between donor gage and segment (mean/low/high), floored at 0
   dWW_mean <- pmax(WW_seg_mean - WW_gage_mean, 0)
   dWW_low  <- pmax(WW_seg_low  - WW_gage_low,  0)
   dWW_high <- pmax(WW_seg_high - WW_gage_high, 0)
@@ -934,7 +934,7 @@ ui <- navbarPage(
             selected = "All"
           ),
           
-          ## <-- Download block moved into sidebar here
+          ## <-- Download data block 
           tags$hr(),
           h4("Download"),
           helpText("Export tract-level data used in the current equity plot."),
@@ -1420,7 +1420,6 @@ server <- function(input, output, session) {
     
     proxy <- leaflet::leafletProxy("map") %>%
       leaflet::clearGroup("Streams") %>%
-      # remove old legends (but keep the layers control)
       leaflet::removeControl("pctLegend") %>%
       leaflet::removeControl("symbolLegend") %>%
       leaflet::addPolylines(
@@ -1723,7 +1722,7 @@ server <- function(input, output, session) {
     ymax <- max(df$hi_iqr, na.rm = TRUE)
     
     ggplot(df, aes(x = mon_code, y = med_pct, group = 1)) +
-      # IQR ribbon: one neutral fill for all months (no varying aesthetics here)
+      # IQR ribbon: one neutral fill for all months 
       geom_ribbon(
         aes(ymin = lo_iqr, ymax = hi_iqr),
         fill  = "grey85",
@@ -1808,7 +1807,7 @@ server <- function(input, output, session) {
     req(input$cejst_month)
     m <- input$cejst_month
     
-    # Only used for Severity; default safely if not present
+    # Only used for Severity
     src <- input$cejst_src %||% "Gage-based"
     
     if (identical(src, "Gage-based")) {
@@ -1944,7 +1943,7 @@ server <- function(input, output, session) {
     
     req(nrow(df) > 0)
     
-    # Clamp bins to something valid
+    # Clamp bins 
     cur_nb <- input$cejst_nbins %||% 4L
     nb     <- max(2L, min(6L, as.integer(cur_nb)))
     
@@ -1978,7 +1977,7 @@ server <- function(input, output, session) {
         label = dplyr::if_else(.bin_id == dplyr::n(), paste0(label, " (highest)"), label)
       )
     
-    # Make sure levels are unique (avoid duplicated factor level error)
+    # Make sure levels are unique 
     lab_levels <- unique(lab_tbl$label)
     
     df <- df %>%
@@ -1994,7 +1993,7 @@ server <- function(input, output, session) {
     df
   })
   
-  # ---- Dynamic max bins for slider (mode-specific, and respects label merging) ----
+  # ---- Dynamic max bins for slider  -----------------------------------------
   observeEvent({
     list(
       input$cejst_var_box,
@@ -2007,7 +2006,7 @@ server <- function(input, output, session) {
     var <- input$cejst_var_box
     req(var)
     
-    # If rurality, slider is irrelevant (hidden), but we'll pin it safely anyway
+    # If rurality, slider is hidden
     if (identical(var, "rurality")) {
       updateSliderInput(
         session, "cejst_nbins",
@@ -2060,7 +2059,7 @@ server <- function(input, output, session) {
           ) %>%
           dplyr::arrange(.bin_id)
         
-        # Key based on numeric range only; rounding to avoid floating slop
+        # Key based on numeric range only
         key <- paste0(round(lab_tbl$lo, 6), "_", round(lab_tbl$hi, 6))
         
         if (dplyr::n_distinct(key) == k) {
@@ -2079,7 +2078,7 @@ server <- function(input, output, session) {
       "cejst_nbins",
       min   = 2,
       max   = mx,
-      value = mx  # default to the *largest* feasible number of bins
+      value = mx  # default to the largest feasible number of bins
     )
   }, ignoreInit = FALSE)
   
@@ -2335,8 +2334,7 @@ server <- function(input, output, session) {
       cat("\nNotes:\n")
       cat("  Severity uses %WW for the chosen denominator and is conditional on %WW > 0 (impacted segments only).\n")
       
-      # ---------- NEW: flow-by-rurality summary (proof of “big rivers”) ----------
-      # Only do this when x-axis is rurality; otherwise it just adds noise.
+      # ---------- flow-by-rurality summary  ----------------------------------
       if (identical(input$cejst_var_box, "rurality")) {
         m   <- input$cejst_month
         src <- input$cejst_src %||% "Gage-based"
