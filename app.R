@@ -1349,9 +1349,14 @@ server <- function(input, output, session) {
   # ---- BASE MAP (Map tab) ----------------------------------------------------
   output$map <- renderLeaflet({
     leaflet::leaflet(options = leaflet::leafletOptions(preferCanvas = TRUE)) %>%
+      # define panes with increasing zIndex
+      leaflet::addMapPane("tracts",  zIndex = 410) %>%
+      leaflet::addMapPane("streams", zIndex = 420) %>%
+      leaflet::addMapPane("points",  zIndex = 430) %>%
+      
       leaflet::addProviderTiles(leaflet::providers$CartoDB.Positron, group = "Base") %>%
       
-      ## --- adding census tract polygons --------------------------------------
+      ## --- census tract polygons (LOWEST pane) --------------------------------
     leaflet::addPolygons(
       data      = tracts_sf,
       group     = "Census tracts",
@@ -1365,6 +1370,7 @@ server <- function(input, output, session) {
         color  = "#000000",
         bringToFront = TRUE
       ),
+      options = leaflet::pathOptions(pane = "tracts"),
       popup = ~paste0(
         "<b>Census tract: </b>", GEOID, "<br>",
         "<b>Rurality: </b>", rurality, "<br>",
@@ -1376,25 +1382,37 @@ server <- function(input, output, session) {
         "<i>Click to see tract-level wastewater metrics in the left panel.</i>"
       )
     ) %>%
-      leaflet::addCircleMarkers(
-        data  = geocoded_dwtp,
-        lng   = ~Longitude, lat = ~Latitude,
-        popup = ~paste0("<b>", `PWS Name`, "</b><br>Pop: ", `Population Served`,
-                        "<br>Source: ", `Primary Source`),
-        radius = 6, color = "blue", fillOpacity = 0.8, group = "DWTP"
-      ) %>%
-      leaflet::addCircleMarkers(
-        data  = wwtp_pts,
-        popup = ~paste0("<b>", Facility, "</b><br>Design Flow: ", DesignFlow, " MGD"),
-        radius = 6, color = "brown", fillOpacity = 0.8, group = "WWTP"
-      ) %>%
-      leaflet::addCircleMarkers(
-        data   = usgs_gages_sf,
-        radius = 5, color = "black", fillOpacity = 1, stroke = TRUE, weight = 1,
-        label  = ~station_nm,
-        popup  = ~popup_str,
-        group  = "USGS Gages"
-      ) %>%
+      
+      ## --- DWTP markers (TOP pane for points) ----------------------------------
+    leaflet::addCircleMarkers(
+      data  = geocoded_dwtp,
+      lng   = ~Longitude, lat = ~Latitude,
+      popup = ~paste0("<b>", `PWS Name`, "</b><br>Pop: ", `Population Served`,
+                      "<br>Source: ", `Primary Source`),
+      radius = 6, color = "blue", fillOpacity = 0.8,
+      group = "DWTP",
+      options = leaflet::pathOptions(pane = "points")
+    ) %>%
+      
+      ## --- WWTP markers --------------------------------------------------------
+    leaflet::addCircleMarkers(
+      data  = wwtp_pts,
+      popup = ~paste0("<b>", Facility, "</b><br>Design Flow: ", DesignFlow, " MGD"),
+      radius = 6, color = "brown", fillOpacity = 0.8,
+      group = "WWTP",
+      options = leaflet::pathOptions(pane = "points")
+    ) %>%
+      
+      ## --- USGS gages ----------------------------------------------------------
+    leaflet::addCircleMarkers(
+      data   = usgs_gages_sf,
+      radius = 5, color = "black", fillOpacity = 1, stroke = TRUE, weight = 1,
+      label  = ~station_nm,
+      popup  = ~popup_str,
+      group  = "USGS Gages",
+      options = leaflet::pathOptions(pane = "points")
+    ) %>%
+      
       leaflet::addLayersControl(
         overlayGroups = c("Streams","DWTP","WWTP","USGS Gages"),
         options = leaflet::layersControlOptions(collapsed = TRUE, autoZIndex = TRUE)
@@ -1475,7 +1493,8 @@ server <- function(input, output, session) {
         opacity = 0.85,
         popup   = dat$popup_tmp,
         popupOptions = leaflet::popupOptions(maxWidth = 600),
-        group   = "Streams"
+        group   = "Streams",
+        options = leaflet::pathOptions(pane = "streams")
       )
     
     # Continuous legend for %WW colors
@@ -2468,7 +2487,7 @@ server <- function(input, output, session) {
   output$tract_info <- renderPrint({
     gid <- selected_tract_id()
     if (is.null(gid)) {
-      cat("Click a census tract polygon to see tract-level wastewater metrics here.\n")
+      cat("Click a census tract polygon to see \ntract-level wastewater metrics here.\n")
       return(invisible(NULL))
     }
     
@@ -2515,24 +2534,19 @@ server <- function(input, output, session) {
     n_imp       <- sum(seg$impacted, na.rm = TRUE)
     prevalence  <- n_imp > 0
     
-    # Severity: use %WW among impacted segments (like in Equity tab)
+    # Severity: use %WW among impacted segments 
     seg_imp <- seg %>% dplyr::filter(impacted, is.finite(pct))
     if (nrow(seg_imp) > 0) {
       sev_med <- stats::median(seg_imp$pct, na.rm = TRUE)
       sev_p90 <- stats::quantile(seg_imp$pct, 0.9, na.rm = TRUE)
       sev_max <- max(seg_imp$pct, na.rm = TRUE)
-    } else {
-      sev_med <- NA_real_; sev_p90 <- NA_real(); sev_max <- NA_real()
     }
     
-    # Nice formatted output
+    # Formatted output
     cat("Census tract:", gid, "\n")
     cat("Rurality:    ", tr_row$rurality[1] %||% "NA", "\n")
     cat("Low income?: ", ifelse(isTRUE(tr_row$low_income[1]), "Yes",
                                 ifelse(isFALSE(tr_row$low_income[1]), "No", "NA")), "\n")
-    if (!is.na(tr_row$status[1]) && nzchar(tr_row$status[1])) {
-      cat("CEJST status:", tr_row$status[1], "\n")
-    }
     
     cat("\nMonth:        ", month_labels[m], "\n")
     cat("Denominator:  ", ifelse(identical(src, "Gage-based"),
@@ -2542,12 +2556,11 @@ server <- function(input, output, session) {
     cat("Segments intersecting tract: ", n_seg_total, "\n")
     cat("Segments with WW>0 (impacted): ", n_imp, "\n")
     cat("Prevalence this month: ",
-        ifelse(prevalence, "Impacted (at least one segment has WW>0)",
-               "Not impacted (no segments with WW>0)"),
+        ifelse(prevalence, "Impacted", "Not impacted"),
         "\n\n")
     
     if (nrow(seg_imp) == 0) {
-      cat("No impacted segments to compute severity (%WW) for this tract.\n")
+      cat("No impacted segments to compute severity (%WW) \nfor this tract.\n")
     } else {
       cat("Severity among impacted segments (", nrow(seg_imp), " segments):\n", sep = "")
       cat("  Median %WW: ", round(sev_med, 1), "%\n", sep = "")
