@@ -503,7 +503,7 @@ same_seg_ww_adj_seed <- c(
   "550025946",  # Boulder
   "550019184", #Mulberry 
   "760015713", #Aspen
-  "390005515", #Las Animas 
+  "390005515" #Las Animas 
   )
 
 flow_order <- flow_order %>%
@@ -595,22 +595,45 @@ while (length(queue) > 0) {
 # for Hydroseqs with ≥2 upstream branches that each carry gage info,
 # sum upstream flows to create a combined gage signal and propagate downstream.
 confluence_hseqs <- flow_order %>% filter(is_confluence) %>% pull(Hydroseq)
+
 for (hseq in confluence_hseqs) {
   upstream_idxs <- which(flow_order$DnHydroseq == hseq & !is.na(flow_order$gage_used))
   if (length(upstream_idxs) >= 2) {
-    # Sum mean/variance over upstream branches for each month
-    summed_means <- sapply(mon_codes, function(mm)
-      sum(flow_order[[paste0("Qgage_",     mm, "_prop")]][upstream_idxs], na.rm = TRUE))
-    
-    summed_vars  <- sapply(mon_codes, function(mm)
-      sum(flow_order[[paste0("Qgage_var_", mm, "_prop")]][upstream_idxs], na.rm = TRUE))
-    
-    # Store IDs of all upstream gages used in the combined branch
-    combined_gages <- paste(flow_order$gage_used[upstream_idxs], collapse = "+")
     
     needs_adj_upstream <- any(flow_order$needs_ww_adj[upstream_idxs])
     
-    # Walk downstream from the confluence, applying the combined gage until a new gage is encountered
+    # For adjusted branches: bake WW into the summed flow (Q + WW)
+    # For normal branches:   just use raw Qgage_prop
+    # This prevents double-counting downstream
+    summed_means <- sapply(mon_codes, function(mm) {
+      q_vals <- flow_order[[paste0("Qgage_", mm, "_prop")]][upstream_idxs]
+      
+      if (needs_adj_upstream) {
+        # pull WW_cum_mean at each upstream branch's gage_hseq
+        # We'll add WW for adjusted branches only
+        adj_flags <- flow_order$needs_ww_adj[upstream_idxs]
+        ww_vals   <- sapply(upstream_idxs, function(ui) {
+          hs <- flow_order$Hydroseq[ui]
+          ww_col <- paste0("WW_cum_mean_", mm)
+          ww_row <- match(hs, flowlines$Hydroseq)
+          if (is.na(ww_row)) return(0)
+          coalesce(flowlines[[ww_col]][ww_row], 0)
+        })
+        sum(ifelse(adj_flags, q_vals + ww_vals, q_vals), na.rm = TRUE)
+      } else {
+        sum(q_vals, na.rm = TRUE)
+      }
+    })
+    
+    summed_vars <- sapply(mon_codes, function(mm)
+      sum(flow_order[[paste0("Qgage_var_", mm, "_prop")]][upstream_idxs], na.rm = TRUE))
+    
+    combined_gages <- paste(flow_order$gage_used[upstream_idxs], collapse = "+")
+    
+    # WW already baked into summed flow at this confluence point
+    # Store this as the "gage baseline WW" so downstream dWW still works
+    confluence_idx <- which(flow_order$Hydroseq == hseq)
+    
     current_hseq <- hseq
     repeat {
       idx <- which(flow_order$Hydroseq == current_hseq)
@@ -622,10 +645,11 @@ for (hseq in confluence_hseqs) {
         flow_order[[paste0("Qgage_var_", mm, "_prop")]][idx] <- summed_vars[k]
       }
       
-      flow_order$gage_used[idx]  <- combined_gages
-      flow_order$gage_hseq[idx]  <- NA_character_  # multiple gages → no single donor
+      flow_order$gage_used[idx] <- combined_gages
+      flow_order$gage_hseq[idx] <- NA_character_
       
-      flow_order$needs_ww_adj[idx] <- needs_adj_upstream
+      # WW is baked in — turn off the flag so %WW loop doesn't double-add
+      flow_order$needs_ww_adj[idx] <- FALSE
       
       current_hseq <- flow_order$DnHydroseq[idx]
       if (is.na(current_hseq)) break
@@ -755,10 +779,7 @@ for (mm in mon_codes) {
   # Use WW-aware denominators only when there is a clean single-donor gage_hseq
   use_adj <- !is.na(g_hseq)
   
-  use_same_seg <- isTRUE(flowlines$needs_ww_adj) & !is.na(flowlines[[q_mean]])
-  # Same-segment override: gage is upstream of outfall within the same segment
-  # so we must manually add WW to the denominator
-  use_same_seg <- flowlines$Hydroseq %in% same_seg_ww_adj
+  use_same_seg <- flowlines$needs_ww_adj == TRUE & !is.na(flowlines[[q_mean]])
   
   denom_mean <- case_when(
     use_same_seg                        ~ Q_mean + WW_seg_mean,
