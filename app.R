@@ -483,33 +483,35 @@ for (mm in mon_codes) {
 }
 flow_order <- flow_order %>% select(-low_flow)
 
+# --- Manual overrides for segments where NHDPlus is clearly wrong ----------
+# These Hydroseqs will always accept propagated gage flows (force_gage = TRUE)
+forced_hseq <- c(
+  "550025960",
+  "550020503",
+  "390005386",
+  "390025451",
+  "390005505"
+) # add more Hydroseq IDs here if needed
+
+# ── Define seed segments and initialize needs_ww_adj flag ──────────
+same_seg_ww_adj_seed <- c(
+  "550022475", #Loveland 
+  "550015536", #Robert H White, gage upstream
+  "550062530", #Louisville 
+  "390045364", #Tri-lakes
+  "550025946", #Boulder
+  "550019184", #Mulberry 
+  "760015713", #Aspen
+  "390005515", #Las Animas
+  "550018746"  #BoxElder
+  )
+
 # One row per Hydroseq
 flow_order <- flow_order %>%
   mutate(
     force_gage   = Hydroseq %in% forced_hseq,
     needs_ww_adj = Hydroseq %in% same_seg_ww_adj_seed  # TRUE only at seeds for now
   )
-
-# --- Manual overrides for segments where NHDPlus is clearly wrong ----------
-# These Hydroseqs will always accept propagated gage flows (force_gage = TRUE)
-forced_hseq <- c("550025960", "550020503")  # add more Hydroseq IDs here if needed
-
-# ── Define seed segments and initialize needs_ww_adj flag ──────────
-same_seg_ww_adj_seed <- c(
-  "550022475", # Loveland / Big Thompson — gage 06741510 upstream of WWTP outfall
-  "550015536", # Robert H White, gage upstream
-  "550062530", # Louisville 
-  "390045364", # Tri-lakes
-  "550025946",  # Boulder
-  "550019184", #Mulberry 
-  "760015713", #Aspen
-  "390005515" #Las Animas 
-  )
-
-flow_order <- flow_order %>%
-  mutate(
-    force_gage = Hydroseq %in% forced_hseq
-  ) 
 
 # Donor gage Hydroseq: segments with a direct gage know their own Hydroseq
 flow_order <- flow_order %>%
@@ -533,6 +535,13 @@ for (mm in mon_codes) {
 
 # Mark confluences: any Hydroseq that appears as DnHydroseq more than once
 flow_order$is_confluence <- flow_order$Hydroseq %in% flow_order$DnHydroseq[duplicated(flow_order$DnHydroseq)]
+
+# Join local WW onto flow_order so propagation can add it to Qgage_prop
+ww_local_wide <- flow_map %>%
+  select(Hydroseq, starts_with("WW_mean_"))
+flow_order <- flow_order %>%
+  left_join(ww_local_wide, by = "Hydroseq") %>%
+  mutate(across(starts_with("WW_mean_"), ~coalesce(as.numeric(.x), 0)))
 
 # Propagate downstream (monthly) where flows are similar
 known <- which(rowSums(is.finite(as.matrix(flow_order[, paste0("Qgage_", mon_codes)]))) > 0)
@@ -570,11 +579,13 @@ while (length(queue) > 0) {
   }
   
   # Copy monthly mean + variance from i to j
+  should_add_ww <- is.na(flow_order$site_no[j]) |
+    flow_order$Hydroseq[j] %in% same_seg_ww_adj_seed
   for (mm in mon_codes) {
-    mcol <- paste0("Qgage_",     mm)
+    mcol <- paste0("Qgage_", mm)
     vcol <- paste0("Qgage_var_", mm)
-    
-    flow_order[[paste0(mcol, "_prop")]][j] <- flow_order[[paste0(mcol, "_prop")]][i]
+    ww_local <- if (should_add_ww) coalesce(flow_order[[paste0("WW_mean_", mm)]][j], 0) else 0
+    flow_order[[paste0(mcol, "_prop")]][j] <- flow_order[[paste0(mcol, "_prop")]][i] + ww_local
     flow_order[[paste0(vcol, "_prop")]][j] <- flow_order[[paste0(vcol, "_prop")]][i]
   }
   
@@ -600,39 +611,14 @@ for (hseq in confluence_hseqs) {
   upstream_idxs <- which(flow_order$DnHydroseq == hseq & !is.na(flow_order$gage_used))
   if (length(upstream_idxs) >= 2) {
     
-    needs_adj_upstream <- any(flow_order$needs_ww_adj[upstream_idxs])
-    
-    # For adjusted branches: bake WW into the summed flow (Q + WW)
-    # For normal branches:   just use raw Qgage_prop
-    # This prevents double-counting downstream
-    summed_means <- sapply(mon_codes, function(mm) {
-      q_vals <- flow_order[[paste0("Qgage_", mm, "_prop")]][upstream_idxs]
-      
-      if (needs_adj_upstream) {
-        # pull WW_cum_mean at each upstream branch's gage_hseq
-        # We'll add WW for adjusted branches only
-        adj_flags <- flow_order$needs_ww_adj[upstream_idxs]
-        ww_vals   <- sapply(upstream_idxs, function(ui) {
-          hs <- flow_order$Hydroseq[ui]
-          ww_col <- paste0("WW_cum_mean_", mm)
-          ww_row <- match(hs, flowlines$Hydroseq)
-          if (is.na(ww_row)) return(0)
-          coalesce(flowlines[[ww_col]][ww_row], 0)
-        })
-        sum(ifelse(adj_flags, q_vals + ww_vals, q_vals), na.rm = TRUE)
-      } else {
-        sum(q_vals, na.rm = TRUE)
-      }
-    })
+    # Qgage_prop already has WW baked in from the while loop — just sum
+    summed_means <- sapply(mon_codes, function(mm)
+      sum(flow_order[[paste0("Qgage_", mm, "_prop")]][upstream_idxs], na.rm = TRUE))
     
     summed_vars <- sapply(mon_codes, function(mm)
       sum(flow_order[[paste0("Qgage_var_", mm, "_prop")]][upstream_idxs], na.rm = TRUE))
     
     combined_gages <- paste(flow_order$gage_used[upstream_idxs], collapse = "+")
-    
-    # WW already baked into summed flow at this confluence point
-    # Store this as the "gage baseline WW" so downstream dWW still works
-    confluence_idx <- which(flow_order$Hydroseq == hseq)
     
     current_hseq <- hseq
     repeat {
@@ -641,6 +627,8 @@ for (hseq in confluence_hseqs) {
       
       for (k in seq_along(mon_codes)) {
         mm <- mon_codes[k]
+        ww_local <- coalesce(flow_order[[paste0("WW_mean_", mm)]][idx], 0)
+        summed_means[k] <- summed_means[k] + ww_local
         flow_order[[paste0("Qgage_",     mm, "_prop")]][idx] <- summed_means[k]
         flow_order[[paste0("Qgage_var_", mm, "_prop")]][idx] <- summed_vars[k]
       }
@@ -728,81 +716,46 @@ for (mm in mon_codes) {
   q_high  <- paste0("QE_", mm, "_high_final")
   
   pct_mean_col      <- paste0("pct_mean_",      mm)
-  pct_min_col       <- paste0("pct_min_",       mm)   # WW_low / Q_high
-  pct_max_col       <- paste0("pct_max_",       mm)   # WW_high / Q_low
-  pct_mean_base_col <- paste0("pct_mean_", mm, "_base")  # OLD method
+  pct_min_col       <- paste0("pct_min_",       mm)
+  pct_max_col       <- paste0("pct_max_",       mm)
+  pct_mean_base_col <- paste0("pct_mean_", mm, "_base")
   
   WW_seg <- flowlines[[ww_mean]]
-  Q_seg  <- flowlines[[q_mean]]         # original denominator (no WW adjustment)
+  Q_seg  <- flowlines[[q_mean]]
   
-  # --- BASELINE:  %WW using Q_seg only ---------------------------------------
   flowlines[[pct_mean_base_col]] <- compute_pct(WW_seg, Q_seg)
   
-  # --- WW-aware denominators (mean + bands) ----------------------------------
-  g_hseq <- flowlines$gage_hseq
-  idx_g  <- match(g_hseq, flowlines$Hydroseq)
-  valid_g <- !is.na(idx_g)
-  
-  # WW at segment (mean/low/high)
   WW_seg_mean <- flowlines[[ww_mean]]
   WW_seg_low  <- flowlines[[ww_low]]
   WW_seg_high <- flowlines[[ww_high]]
   
-  # WW at donor gage Hydroseq (mean/low/high)
-  WW_gage_mean <- rep(NA_real_, length(WW_seg_mean))
-  WW_gage_low  <- rep(NA_real_, length(WW_seg_mean))
-  WW_gage_high <- rep(NA_real_, length(WW_seg_mean))
-  
-  WW_gage_mean[valid_g] <- flowlines[[ww_mean]][idx_g[valid_g]]
-  WW_gage_low[valid_g]  <- flowlines[[ww_low ]][idx_g[valid_g]]
-  WW_gage_high[valid_g] <- flowlines[[ww_high]][idx_g[valid_g]]
-  
-  # Incremental WW between donor gage and segment (mean/low/high), floored at 0
-  dWW_mean <- pmax(WW_seg_mean - WW_gage_mean, 0)
-  dWW_low  <- pmax(WW_seg_low  - WW_gage_low,  0)
-  dWW_high <- pmax(WW_seg_high - WW_gage_high, 0)
-  
-  dWW_mean[!is.finite(dWW_mean)] <- 0
-  dWW_low[ !is.finite(dWW_low) ] <- 0
-  dWW_high[!is.finite(dWW_high)] <- 0
-  
-  # Base gage denominators (unadjusted)
   Q_mean <- flowlines[[q_mean]]
   Q_low  <- flowlines[[q_low]]
   Q_high <- flowlines[[q_high]]
   
-  # WW-aware denominators
-  Q_tot_mean <- Q_mean + dWW_mean
-  Q_tot_low  <- Q_low  + dWW_low
-  Q_tot_high <- Q_high + dWW_high
-  
-  # Use WW-aware denominators only when there is a clean single-donor gage_hseq
-  use_adj <- !is.na(g_hseq)
+  # Local WW only (not cumulative) for same-seg denominator adjustment
+  ww_local_mean <- coalesce(as.numeric(flowlines[[paste0("WW_mean_", mm)]]), 0)
+  ww_local_var  <- coalesce(as.numeric(flowlines[[paste0("WW_var_",  mm)]]), 0)
+  ww_local_sd   <- sqrt(ww_local_var)
+  ww_local_low  <- pmax(ww_local_mean - ww_local_sd, 0)
+  ww_local_high <- ww_local_mean + ww_local_sd
   
   use_same_seg <- flowlines$needs_ww_adj == TRUE & !is.na(flowlines[[q_mean]])
   
   denom_mean <- case_when(
-    use_same_seg                        ~ Q_mean + WW_seg_mean,
-    use_adj & is.finite(Q_tot_mean)     ~ Q_tot_mean,
-    TRUE                                ~ Q_mean
+    use_same_seg  ~ Q_mean + ww_local_mean,
+    TRUE          ~ Q_mean
   )
   denom_low <- case_when(
-    use_same_seg                        ~ Q_low  + WW_seg_low,
-    use_adj & is.finite(Q_tot_low)      ~ Q_tot_low,
-    TRUE                                ~ Q_low
+    use_same_seg  ~ Q_low  + ww_local_low,
+    TRUE          ~ Q_low
   )
   denom_high <- case_when(
-    use_same_seg                        ~ Q_high + WW_seg_high,
-    use_adj & is.finite(Q_tot_high)     ~ Q_tot_high,
-    TRUE                                ~ Q_high
+    use_same_seg  ~ Q_high + ww_local_high,
+    TRUE          ~ Q_high
   )
   
-  # Mean (WW_mean / denom_mean)
   flowlines[[pct_mean_col]] <- compute_pct(WW_seg_mean, denom_mean)
-  
-  # Bands consistent with the same denominator logic:
-  #   min: WW_low / denom_high   (low numerator, high denominator)
-  #   max: WW_high / denom_low   (high numerator, low denominator)
   flowlines[[pct_min_col]]  <- compute_pct(WW_seg_low,  denom_high)
   flowlines[[pct_max_col]]  <- compute_pct(WW_seg_high, denom_low)
 }
@@ -2632,41 +2585,3 @@ server <- function(input, output, session) {
 shinyApp(ui = ui, server = server)
  
 
-#Figure out where we need to manage this: 
-# Find all gage_direct segments that also have WW discharge
-# i.e. where the gage and a WWTP outfall share the same segment
-same_seg_candidates <- flowlines %>%
-  st_drop_geometry() %>%
-  filter(
-    flow_source == "gage_direct",
-    !is.na(site_no)
-  ) %>%
-  # check if this segment has any direct WW discharge (not just accumulated)
-  left_join(
-    dmr_monthly_comid %>%
-      filter(mon_code == "12") %>%
-      select(matched_COMID = matched_COMID, WW_direct = WW_mean) %>%
-      mutate(matched_COMID = as.character(matched_COMID)),
-    by = c("COMID" = "matched_COMID")
-  ) %>%
-  filter(!is.na(WW_direct), WW_direct > 0) %>%
-  select(Hydroseq, COMID, site_no, WW_direct, 
-         WW_cum_mean_12, QE_12_final, pct_mean_12, pct_mean_12_base) %>%
-  arrange(desc(WW_direct))
-
-print(same_seg_candidates, n = 30)
-
-same_seg_candidates %>%
-  left_join(
-    wwtp_pts %>%
-      st_drop_geometry() %>%
-      mutate(matched_COMID = as.character(matched_COMID)) %>%
-      select(Facility, matched_COMID),
-    by = c("COMID" = "matched_COMID")
-  ) %>%
-  mutate(ww_pct_of_flow = round(100 * WW_direct / QE_12_final, 1)) %>%
-  arrange(desc(ww_pct_of_flow)) %>%
-  select(Hydroseq, site_no, Facility, WW_direct, QE_12_final,
-         ww_pct_of_flow, pct_mean_12, pct_mean_12_base) %>%
-  slice_head(n = 20) %>%
-  print()
