@@ -7,6 +7,7 @@ library(shiny)
 library(tigris)
 library(viridisLite)
 
+setwd("/Users/kylieboenischoakes/Documents/Masters-Research-Group/ReSourceTracker")
 # --- Relative Paths ----------------------------------------------------------
 data_dir <- "data-raw"
 
@@ -484,13 +485,26 @@ flow_order <- flow_order %>% select(-low_flow)
 
 # One row per Hydroseq
 flow_order <- flow_order %>%
-  group_by(Hydroseq) %>%
-  slice(1) %>%
-  ungroup()
+  mutate(
+    force_gage   = Hydroseq %in% forced_hseq,
+    needs_ww_adj = Hydroseq %in% same_seg_ww_adj_seed  # TRUE only at seeds for now
+  )
 
 # --- Manual overrides for segments where NHDPlus is clearly wrong ----------
 # These Hydroseqs will always accept propagated gage flows (force_gage = TRUE)
 forced_hseq <- c("550025960", "550020503")  # add more Hydroseq IDs here if needed
+
+# ── Define seed segments and initialize needs_ww_adj flag ──────────
+same_seg_ww_adj_seed <- c(
+  "550022475", # Loveland / Big Thompson — gage 06741510 upstream of WWTP outfall
+  "550015536", # Robert H White, gage upstream
+  "550062530", # Louisville 
+  "390045364", # Tri-lakes
+  "550025946",  # Boulder
+  "550019184", #Mulberry 
+  "760015713", #Aspen
+  "390005515", #Las Animas 
+  )
 
 flow_order <- flow_order %>%
   mutate(
@@ -570,6 +584,8 @@ while (length(queue) > 0) {
     flow_order$gage_hseq[j] <- flow_order$gage_hseq[i]
   }
   
+  flow_order$needs_ww_adj[j] <- flow_order$needs_ww_adj[j] | flow_order$needs_ww_adj[i]
+  
   # Now lock j as assigned and continue downstream from it
   visited[j] <- TRUE
   queue <- c(queue, j)
@@ -592,6 +608,8 @@ for (hseq in confluence_hseqs) {
     # Store IDs of all upstream gages used in the combined branch
     combined_gages <- paste(flow_order$gage_used[upstream_idxs], collapse = "+")
     
+    needs_adj_upstream <- any(flow_order$needs_ww_adj[upstream_idxs])
+    
     # Walk downstream from the confluence, applying the combined gage until a new gage is encountered
     current_hseq <- hseq
     repeat {
@@ -606,6 +624,8 @@ for (hseq in confluence_hseqs) {
       
       flow_order$gage_used[idx]  <- combined_gages
       flow_order$gage_hseq[idx]  <- NA_character_  # multiple gages → no single donor
+      
+      flow_order$needs_ww_adj[idx] <- needs_adj_upstream
       
       current_hseq <- flow_order$DnHydroseq[idx]
       if (is.na(current_hseq)) break
@@ -639,6 +659,7 @@ flowlines <- flowlines %>%
     flow_order %>%
       select(
         Hydroseq, site_no, gage_used, gage_hseq,
+        needs_ww_adj,                          # <- added
         matches("^QE_\\d{2}_final$"),
         matches("^QE_\\d{2}_low_final$"),
         matches("^QE_\\d{2}_high_final$")
@@ -646,11 +667,10 @@ flowlines <- flowlines %>%
     by = "Hydroseq"
   ) %>%
   mutate(
-    # Flow source flag: direct gage, propagated gage, or NHDPlus-only
     flow_source = case_when(
-      !is.na(site_no)                    ~ "gage_direct",
-      is.na(site_no) & !is.na(gage_used) ~ "gage_propagated",
-      TRUE                               ~ "nhd_only"
+      !is.na(site_no)                     ~ "gage_direct",
+      is.na(site_no) & !is.na(gage_used)  ~ "gage_propagated",
+      TRUE                                ~ "nhd_only"
     )
   )
 
@@ -735,9 +755,26 @@ for (mm in mon_codes) {
   # Use WW-aware denominators only when there is a clean single-donor gage_hseq
   use_adj <- !is.na(g_hseq)
   
-  denom_mean <- ifelse(use_adj & is.finite(Q_tot_mean), Q_tot_mean, Q_mean)
-  denom_low  <- ifelse(use_adj & is.finite(Q_tot_low),  Q_tot_low,  Q_low)
-  denom_high <- ifelse(use_adj & is.finite(Q_tot_high), Q_tot_high, Q_high)
+  use_same_seg <- isTRUE(flowlines$needs_ww_adj) & !is.na(flowlines[[q_mean]])
+  # Same-segment override: gage is upstream of outfall within the same segment
+  # so we must manually add WW to the denominator
+  use_same_seg <- flowlines$Hydroseq %in% same_seg_ww_adj
+  
+  denom_mean <- case_when(
+    use_same_seg                        ~ Q_mean + WW_seg_mean,
+    use_adj & is.finite(Q_tot_mean)     ~ Q_tot_mean,
+    TRUE                                ~ Q_mean
+  )
+  denom_low <- case_when(
+    use_same_seg                        ~ Q_low  + WW_seg_low,
+    use_adj & is.finite(Q_tot_low)      ~ Q_tot_low,
+    TRUE                                ~ Q_low
+  )
+  denom_high <- case_when(
+    use_same_seg                        ~ Q_high + WW_seg_high,
+    use_adj & is.finite(Q_tot_high)     ~ Q_tot_high,
+    TRUE                                ~ Q_high
+  )
   
   # Mean (WW_mean / denom_mean)
   flowlines[[pct_mean_col]] <- compute_pct(WW_seg_mean, denom_mean)
@@ -2572,4 +2609,43 @@ server <- function(input, output, session) {
 
 # --- Launch App -------------------------------------------------------------
 shinyApp(ui = ui, server = server)
-  
+ 
+
+#Figure out where we need to manage this: 
+# Find all gage_direct segments that also have WW discharge
+# i.e. where the gage and a WWTP outfall share the same segment
+same_seg_candidates <- flowlines %>%
+  st_drop_geometry() %>%
+  filter(
+    flow_source == "gage_direct",
+    !is.na(site_no)
+  ) %>%
+  # check if this segment has any direct WW discharge (not just accumulated)
+  left_join(
+    dmr_monthly_comid %>%
+      filter(mon_code == "12") %>%
+      select(matched_COMID = matched_COMID, WW_direct = WW_mean) %>%
+      mutate(matched_COMID = as.character(matched_COMID)),
+    by = c("COMID" = "matched_COMID")
+  ) %>%
+  filter(!is.na(WW_direct), WW_direct > 0) %>%
+  select(Hydroseq, COMID, site_no, WW_direct, 
+         WW_cum_mean_12, QE_12_final, pct_mean_12, pct_mean_12_base) %>%
+  arrange(desc(WW_direct))
+
+print(same_seg_candidates, n = 30)
+
+same_seg_candidates %>%
+  left_join(
+    wwtp_pts %>%
+      st_drop_geometry() %>%
+      mutate(matched_COMID = as.character(matched_COMID)) %>%
+      select(Facility, matched_COMID),
+    by = c("COMID" = "matched_COMID")
+  ) %>%
+  mutate(ww_pct_of_flow = round(100 * WW_direct / QE_12_final, 1)) %>%
+  arrange(desc(ww_pct_of_flow)) %>%
+  select(Hydroseq, site_no, Facility, WW_direct, QE_12_final,
+         ww_pct_of_flow, pct_mean_12, pct_mean_12_base) %>%
+  slice_head(n = 20) %>%
+  print()
