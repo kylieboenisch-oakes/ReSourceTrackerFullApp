@@ -509,8 +509,7 @@ same_seg_ww_adj_seed <- c(
 # One row per Hydroseq
 flow_order <- flow_order %>%
   mutate(
-    force_gage   = Hydroseq %in% forced_hseq,
-    needs_ww_adj = Hydroseq %in% same_seg_ww_adj_seed  # TRUE only at seeds for now
+    force_gage   = Hydroseq %in% forced_hseq
   )
 
 # Donor gage Hydroseq: segments with a direct gage know their own Hydroseq
@@ -543,6 +542,16 @@ flow_order <- flow_order %>%
   left_join(ww_local_wide, by = "Hydroseq") %>%
   mutate(across(starts_with("WW_mean_"), ~coalesce(as.numeric(.x), 0)))
 
+# Bake local WW into Qgage_prop at same-seg seeds so downstream inherits correct denominator
+for (mm in mon_codes) {
+  mcol     <- paste0("Qgage_", mm, "_prop")
+  ww_col   <- paste0("WW_mean_", mm)
+  seed_idx <- which(flow_order$Hydroseq %in% same_seg_ww_adj_seed)
+  for (i in seed_idx) {
+    ww_val <- coalesce(as.numeric(flow_order[[ww_col]][i]), 0)
+    flow_order[[mcol]][i] <- flow_order[[mcol]][i] + ww_val
+  }
+}
 # Propagate downstream (monthly) where flows are similar
 known <- which(rowSums(is.finite(as.matrix(flow_order[, paste0("Qgage_", mon_codes)]))) > 0)
 queue <- known
@@ -595,7 +604,6 @@ while (length(queue) > 0) {
     flow_order$gage_hseq[j] <- flow_order$gage_hseq[i]
   }
   
-  flow_order$needs_ww_adj[j] <- flow_order$needs_ww_adj[j] | flow_order$needs_ww_adj[i]
   
   # Now lock j as assigned and continue downstream from it
   visited[j] <- TRUE
@@ -636,8 +644,6 @@ for (hseq in confluence_hseqs) {
       flow_order$gage_used[idx] <- combined_gages
       flow_order$gage_hseq[idx] <- NA_character_
       
-      # WW is baked in — turn off the flag so %WW loop doesn't double-add
-      flow_order$needs_ww_adj[idx] <- FALSE
       
       current_hseq <- flow_order$DnHydroseq[idx]
       if (is.na(current_hseq)) break
@@ -671,7 +677,6 @@ flowlines <- flowlines %>%
     flow_order %>%
       select(
         Hydroseq, site_no, gage_used, gage_hseq,
-        needs_ww_adj,                          # <- added
         matches("^QE_\\d{2}_final$"),
         matches("^QE_\\d{2}_low_final$"),
         matches("^QE_\\d{2}_high_final$")
@@ -703,8 +708,7 @@ for (mm in mon_codes) {
 }
 
 # Gage-based %WW for each month:
-#   - pct_mean_mm: WW-aware denominator (gage + added WW between gage & segment)
-#   - pct_mean_mm_base: legacy %WW = WW / QE_mm_final (no WW added)
+#   - - pct_mean_mm: WW_cum / Qgage_prop (WW already baked into denominator via propagation)
 #   - pct_min_mm, pct_max_mm: bands using WW_low/WW_high and Q_high/Q_low
 for (mm in mon_codes) {
   ww_mean <- paste0("WW_cum_mean_", mm)
@@ -720,11 +724,6 @@ for (mm in mon_codes) {
   pct_max_col       <- paste0("pct_max_",       mm)
   pct_mean_base_col <- paste0("pct_mean_", mm, "_base")
   
-  WW_seg <- flowlines[[ww_mean]]
-  Q_seg  <- flowlines[[q_mean]]
-  
-  flowlines[[pct_mean_base_col]] <- compute_pct(WW_seg, Q_seg)
-  
   WW_seg_mean <- flowlines[[ww_mean]]
   WW_seg_low  <- flowlines[[ww_low]]
   WW_seg_high <- flowlines[[ww_high]]
@@ -733,32 +732,12 @@ for (mm in mon_codes) {
   Q_low  <- flowlines[[q_low]]
   Q_high <- flowlines[[q_high]]
   
-  # Local WW only (not cumulative) for same-seg denominator adjustment
-  ww_local_mean <- coalesce(as.numeric(flowlines[[paste0("WW_mean_", mm)]]), 0)
-  ww_local_var  <- coalesce(as.numeric(flowlines[[paste0("WW_var_",  mm)]]), 0)
-  ww_local_sd   <- sqrt(ww_local_var)
-  ww_local_low  <- pmax(ww_local_mean - ww_local_sd, 0)
-  ww_local_high <- ww_local_mean + ww_local_sd
-  
-  use_same_seg <- flowlines$needs_ww_adj == TRUE & !is.na(flowlines[[q_mean]])
-  
-  denom_mean <- case_when(
-    use_same_seg  ~ Q_mean + ww_local_mean,
-    TRUE          ~ Q_mean
-  )
-  denom_low <- case_when(
-    use_same_seg  ~ Q_low  + ww_local_low,
-    TRUE          ~ Q_low
-  )
-  denom_high <- case_when(
-    use_same_seg  ~ Q_high + ww_local_high,
-    TRUE          ~ Q_high
-  )
-  
-  flowlines[[pct_mean_col]] <- compute_pct(WW_seg_mean, denom_mean)
-  flowlines[[pct_min_col]]  <- compute_pct(WW_seg_low,  denom_high)
-  flowlines[[pct_max_col]]  <- compute_pct(WW_seg_high, denom_low)
+  flowlines[[pct_mean_base_col]] <- compute_pct(WW_seg_mean, Q_mean)
+  flowlines[[pct_mean_col]]      <- compute_pct(WW_seg_mean, Q_mean)
+  flowlines[[pct_min_col]]       <- compute_pct(WW_seg_low,  Q_high)
+  flowlines[[pct_max_col]]       <- compute_pct(WW_seg_high, Q_low)
 }
+
 # NHDPlus-based %WW (parallel to the gage-based %WW, but using NHDPlus denominators)
 for (mm in mon_codes) {
   ww_mean <- paste0("WW_cum_mean_", mm)
