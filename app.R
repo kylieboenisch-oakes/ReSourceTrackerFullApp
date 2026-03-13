@@ -87,8 +87,8 @@ proportion_cols <- c(
   "Percent age 10 to 64",
   "Percent age over 64",
   "Adjusted percent of individuals below 200% Federal Poverty Line",
-  "Share of homes with no kitchen or indoor plumbing (percent)",
-)
+  "Share of homes with no kitchen or indoor plumbing (percent)")
+
 # --- Load Datasets -----------------------------------------------------------
 
 # Drinking water treatment plants
